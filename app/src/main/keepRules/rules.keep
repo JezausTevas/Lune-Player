@@ -1,0 +1,16 @@
+# Add project specific R8 rules here.
+# AGP will combine all keep rule files in src/main/keepRules to pass to R8
+#
+# For more details, see
+#   https://d.android.com/r/tools/r8/keep-rules
+
+# The PoToken WebView calls back into Kotlin through @JavascriptInterface methods, which R8
+# would otherwise see as unused and remove.
+-keepclassmembers class * {
+    @android.webkit.JavascriptInterface <methods>;
+}
+
+# Started by name as the shell user (app_process), never called from the app itself.
+-keep class jezaus.tevas.luneplayer.cec.CecShell {
+    public static void main(java.lang.String[]);
+}

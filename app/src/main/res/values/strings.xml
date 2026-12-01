@@ -1,0 +1,25 @@
+<resources>
+    <string name="app_name">Lune</string>
+    <string name="channel_playback">Playback</string>
+    <string name="open_on_phone">Open %1$s on your phone</string>
+    <string name="local_only">Playing on this device only (network control is off in Settings)</string>
+    <string name="starting">Starting…</string>
+    <string name="remote_title">Control the music from any phone or computer on this network</string>
+    <string name="scan_hint">Scan the code, or type the address into a browser</string>
+    <string name="server_failed">The web server could not start</string>
+    <string name="nothing_playing">Nothing playing</string>
+    <!-- The notification of another player this app controls: which one it is. -->
+    <string name="remote_on">On %1$s</string>
+    <string name="now_playing">Now playing</string>
+    <string name="previous">Previous</string>
+    <string name="play_pause">Play or pause</string>
+    <string name="next">Next</string>
+    <string name="action_previous">Previous</string>
+    <string name="action_play">Play</string>
+    <string name="action_pause">Pause</string>
+    <string name="action_next">Next</string>
+    <string name="action_exit">Exit</string>
+    <string name="choose_account">Choose the Google account for YouTube Music</string>
+    <string name="use_device_account">Use an account on this device</string>
+    <string name="credits">Based on Limusic by SimoHypers · GPL-3.0</string>
+</resources>

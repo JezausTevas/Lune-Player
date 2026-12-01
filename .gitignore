@@ -1,0 +1,32 @@
+*.iml
+.gradle
+.kotlin
+/local.properties
+/.idea/caches
+/.idea/libraries
+/.idea/modules.xml
+/.idea/workspace.xml
+/.idea/navEditor.xml
+/.idea/assetWizardSettings.xml
+/.idea/deploymentTargetSelector.xml
+/.idea/deviceManager.xml
+/.idea/appInsightsSettings.xml
+.DS_Store
+/build
+/captures
+.externalNativeBuild
+.cxx
+local.properties
+
+# Signing keys and their passwords: never published.
+*.jks
+*.keystore
+keystore.properties
+signing.properties
+
+# Built apps and R8 mapping files (attach APKs to GitHub releases instead).
+/app/release/
+/app/debug/
+*.apk
+*.aab
+mapping.txt

@@ -1,0 +1,66 @@
+<!doctype html>
+<!--
+  Lune Player remote — the web UI served by the device that plays the music.
+  Interface modelled on Limusic (https://github.com/SimoHypers/limusic), GPL-3.0-or-later.
+-->
+<html lang="en" class="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#0e0b0d">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <title>Lune</title>
+  <!-- The app's round launcher icon, drawn by the device (WebServer.appIcon). -->
+  <link rel="icon" href="/app-icon.png?size=64" type="image/png" sizes="64x64">
+  <link rel="apple-touch-icon" href="/app-icon.png?size=180">
+  <link rel="manifest" href="/manifest.webmanifest">
+  <link rel="stylesheet" href="/app.css">
+</head>
+<body>
+  <div id="shell">
+    <aside id="sidebar">
+      <a class="brand" href="#/">
+        <span class="logo"><img src="/icon.webp" alt="" decoding="async"></span>
+        <span class="label">Lune</span>
+      </a>
+      <nav>
+        <a href="#/" data-nav="home"><span data-icon="home"></span><span class="label">Home</span></a>
+        <a href="#/search" data-nav="search"><span data-icon="search"></span><span class="label">Search</span></a>
+        <a href="#/moods" data-nav="moods"><span data-icon="grid"></span><span class="label">Moods &amp; genres</span></a>
+        <a href="#/library" data-nav="library"><span data-icon="library"></span><span class="label">Library</span></a>
+        <a href="#/connect" data-nav="connect" class="tv-only"><span data-icon="qr"></span><span class="label">Connect phone</span></a>
+        <a href="#/sound" data-nav="sound"><span data-icon="tune"></span><span class="label">Sound</span></a>
+        <a href="#/players" data-nav="players"><span data-icon="cast"></span><span class="label">Other players</span></a>
+        <a href="#/settings" data-nav="settings"><span data-icon="settings"></span><span class="label">Settings</span></a>
+      </nav>
+      <div id="account"></div>
+      <div class="sidebar-foot label"><span id="where">Playing on the player device</span><br><span id="conn" class="conn">Connecting…</span></div>
+    </aside>
+
+    <main id="main" tabindex="-1">
+      <div id="page"></div>
+    </main>
+
+    <section id="np" hidden></section>
+    <aside id="queue" hidden></aside>
+  </div>
+
+  <nav id="tabbar">
+    <a href="#/" data-nav="home"><span data-icon="home"></span>Home</a>
+    <a href="#/search" data-nav="search"><span data-icon="search"></span>Search</a>
+    <a href="#/library" data-nav="library"><span data-icon="library"></span>Library</a>
+    <button type="button" id="tab-queue"><span data-icon="queue"></span>Queue</button>
+    <a href="#/settings" data-nav="settings"><span data-icon="settings"></span>Settings</a>
+  </nav>
+
+  <footer id="bar" hidden></footer>
+
+  <div id="modal" hidden></div>
+  <div id="menu" hidden></div>
+  <div id="toasts"></div>
+
+  <script src="/app.js"></script>
+</body>
+</html>

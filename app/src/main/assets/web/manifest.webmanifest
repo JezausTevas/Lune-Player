@@ -1,0 +1,12 @@
+{
+  "name": "Lune Player",
+  "short_name": "Lune",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#0e0b0d",
+  "theme_color": "#0e0b0d",
+  "icons": [
+    { "src": "/app-icon.png?size=192", "sizes": "192x192", "type": "image/png" },
+    { "src": "/app-icon.png?size=512", "sizes": "512x512", "type": "image/png" }
+  ]
+}

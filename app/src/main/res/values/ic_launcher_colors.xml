@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Night-sky colours sampled from the icon -->
+    <color name="moon_sky_top">#000010</color>
+    <color name="moon_sky">#030315</color>
+    <color name="moon_sky_bottom">#101030</color>
+    <color name="splash_background">#000010</color>
+</resources>

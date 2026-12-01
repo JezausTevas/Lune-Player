@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Limusic's dark palette (layout.css .dark), converted from oklch. -->
+    <color name="background">#FF0E0B0D</color>
+    <color name="card">#FF1C151B</color>
+    <color name="foreground">#FFFAFAFA</color>
+    <color name="muted_foreground">#FFAAA0A8</color>
+    <color name="primary">#FFA8173F</color>
+    <color name="primary_bright">#FFE8304F</color>
+    <color name="black">#FF000000</color>
+    <color name="white">#FFFFFFFF</color>
+</resources>

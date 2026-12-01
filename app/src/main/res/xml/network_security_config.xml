@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The app shows web UIs over plain HTTP: its own (127.0.0.1) and, from "Other players", those of
+     other Lune players on the LAN (http://192.168.x.y:8080, found by service discovery). A security
+     config can't name address ranges, so cleartext is allowed in general. The app's own requests
+     all use https:// addresses (YouTube, Google, lyrics services), so nothing else goes in clear. -->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="true" />
+</network-security-config>
