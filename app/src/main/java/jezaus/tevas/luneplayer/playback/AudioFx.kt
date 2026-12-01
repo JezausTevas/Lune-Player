@@ -180,6 +180,10 @@ class AudioFx(context: Context) {
     @Volatile var upmix = UpmixConfig(); private set
     @Volatile var eq = EqConfig(); private set
     private var presets = JSONArray()
+    /** Saved equalizer curves: a name, a preamp and the band gains. */
+    private var eqPresets = JSONArray()
+    /** Saved upmix matrices: a name, a layout (5.1 / 7.1), the output level and the channels. */
+    private var upmixPresets = JSONArray()
 
     /** Tempo or pitch changed: give them to the player (any thread). */
     @Volatile var onPlaybackParams: ((speed: Float, pitch: Float) -> Unit)? = null
@@ -221,6 +225,8 @@ class AudioFx(context: Context) {
         if (o.has("upmix")) upmix = UpmixConfig.from(o.optJSONObject("upmix"), upmix)
         if (o.has("eq")) eq = EqConfig.from(o.optJSONObject("eq"), eq)
         o.optJSONArray("presets")?.let { presets = cleanPresets(it) }
+        o.optJSONArray("eqPresets")?.let { eqPresets = cleanNamed(it, ::eqPreset) }
+        o.optJSONArray("upmixPresets")?.let { upmixPresets = cleanNamed(it, ::upmixPreset) }
         if (o.optBoolean("reset")) { speed = 1.0; semitones = 0; reverb = ReverbConfig() }
         if (save) {
             prefs.edit().putString(KEY, toJson().toString()).apply()
@@ -231,18 +237,39 @@ class AudioFx(context: Context) {
     }
 
     /** Saved presets: a name and a sound, checked like Limusic's `readEffectPresets`. */
-    private fun cleanPresets(given: JSONArray): JSONArray {
+    private fun cleanPresets(given: JSONArray): JSONArray = cleanNamed(given) { p ->
+        JSONObject()
+            .put("speed", p.optDouble("speed", 1.0).finiteOr(1.0).coerceIn(0.5, 2.0))
+            .put("semitones", p.optInt("semitones", 0).coerceIn(-12, 12))
+            .put("reverb", ReverbConfig.from(p.optJSONObject("reverb")).toJson())
+    }
+
+    /** An equalizer preset's sound, checked as the equalizer's own settings are. */
+    private fun eqPreset(p: JSONObject): JSONObject {
+        val eq = EqConfig.from(p)
+        return JSONObject().put("preamp", eq.preampDb).put("gains", JSONArray(eq.gains))
+    }
+
+    /** An upmix preset's matrix, checked as the upmix's own settings are; stereo isn't one. */
+    private fun upmixPreset(p: JSONObject): JSONObject? {
+        val u = UpmixConfig.from(p)
+        if (u.channelCount == 2) return null
+        return JSONObject().put("layout", u.layout).put("gainDb", u.gainDb)
+            .put("channels", JSONArray(u.channels.map { it.toJson() }))
+    }
+
+    /**
+     * Up to 40 presets, each a name (unique, ignoring case) and what [body] makes of the rest
+     * (null: dropped).
+     */
+    private fun cleanNamed(given: JSONArray, body: (JSONObject) -> JSONObject?): JSONArray {
         val out = JSONArray()
         val names = HashSet<String>()
         for (i in 0 until minOf(given.length(), 40)) {
             val p = given.optJSONObject(i) ?: continue
             val name = p.optString("name").trim().take(80)
             if (name.isEmpty() || !names.add(name.lowercase())) continue
-            out.put(JSONObject()
-                .put("name", name)
-                .put("speed", p.optDouble("speed", 1.0).finiteOr(1.0).coerceIn(0.5, 2.0))
-                .put("semitones", p.optInt("semitones", 0).coerceIn(-12, 12))
-                .put("reverb", ReverbConfig.from(p.optJSONObject("reverb")).toJson()))
+            out.put((body(p) ?: continue).put("name", name))
         }
         return out
     }
@@ -255,6 +282,8 @@ class AudioFx(context: Context) {
         .put("upmix", upmix.toJson())
         .put("eq", eq.toJson())
         .put("presets", JSONArray(presets.toString()))
+        .put("eqPresets", JSONArray(eqPresets.toString()))
+        .put("upmixPresets", JSONArray(upmixPresets.toString()))
 
     /** For the page: what this device's audio output can take (channel counts, empty if unknown). */
     fun outputInfo(): JSONObject {

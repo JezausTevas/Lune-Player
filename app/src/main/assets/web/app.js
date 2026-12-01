@@ -1167,6 +1167,7 @@ function applyState(s) {
     return;
   }
   pageBuild = pageBuild || s.build;
+  const first = !state;
   const restarted = state && s.epoch !== state.epoch;
   // Within one server run, an older poll may answer late. Across runs, versions start over.
   if (state && !restarted && s.version < state.version) return;
@@ -1192,6 +1193,9 @@ function applyState(s) {
   if (queueOpen) renderQueue();
   renderAccount(s.account || { status: 'signedOut' });
   renderUpdate(s.update);
+  // Opened (or reloaded) straight on a page drawn from the state: it was drawn before the first
+  // state came, with defaults in place of the TV's settings. Draw it again, now with them.
+  if (first && /^#\/(settings|sound)$/.test(location.hash)) route();
   phoneControls.sync();
   viz.refresh();
   lyricsView.settingsChanged();
@@ -3066,9 +3070,9 @@ function pageSound() {
       el('p.muted.page-intro', `Applies to everything ${PLAYER} plays, set from any device, until you change it back.`),
       section('Presets', el('div.setting-choices.wrap', chips), saveRow),
       section('Tempo & pitch', tempo, pitch),
-      equalizerSection(s.eq || { enabled: false, preset: 'flat', preamp: 0, gains: EQ_BANDS.map(() => 0) }, save, section),
+      equalizerSection(s.eq || { enabled: false, preset: 'flat', preamp: 0, gains: EQ_BANDS.map(() => 0) }, save, section, s.eqPresets || []),
       section('Reverb', ...reverbRows),
-      surroundSection(s.upmix || { layout: 'stereo', channels: [] }, s.output || {}, save, section),
+      surroundSection(s.upmix || { layout: 'stereo', channels: [] }, s.output || {}, save, section, s.upmixPresets || []),
       el('section.settings-group', reset),
     ];
   }
@@ -3076,6 +3080,37 @@ function pageSound() {
   root.replaceChildren(...build());
   return root;
 }
+
+/**
+ * Presets saved on the TV (AudioFx's `eqPresets`, `upmixPresets`): a chip for each, which applies
+ * it (✕ deletes it), and a row to save what is set now under a name (the same name replaces it).
+ * [list]: the state's key, also the controls' focus keys. [same](p): p is what's set now.
+ * [current](): what to save, read at the click, so changes still on their way are in it.
+ */
+function savedPresets({ list, saved, same, current, apply, save, what, label = (p) => p.name }) {
+  const chips = saved.length ? el('div.setting-choices.wrap.saved-presets', saved.map((p, i) => el('span.chip-pair',
+    el('button.chip', { type: 'button', class: same(p) ? 'active' : '', dataset: { k: `${list}-${i}` }, onclick: () => apply(p) }, label(p)),
+    el('button.chip.chip-x', {
+      type: 'button', title: `Delete ${p.name}`, 'aria-label': `Delete ${p.name}`, dataset: { k: `${list}-x-${i}` },
+      onclick: () => save({ [list]: saved.filter((_, j) => j !== i) }, true),
+    }, icon('close', 'sm'))))) : null;
+  const input = el('input.text-input', { type: 'text', maxLength: 80, placeholder: 'Preset name', 'aria-label': `${what} preset name`, dataset: { k: `${list}-name` } });
+  const store = () => {
+    const name = input.value.trim();
+    if (!name) { input.focus(); return; }
+    const rest = saved.filter((p) => p.name.toLowerCase() !== name.toLowerCase());
+    save({ [list]: [...rest, { ...current(), name }] }, true).then(() => toast(`Saved “${name}”`));
+  };
+  input.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); store(); } });
+  const saveRow = el('div.setting',
+    el('div.setting-text',
+      el('div.setting-title', `Save ${what} as preset`),
+      el('div.setting-desc', `Keep these ${what} settings to come back to. Saved on ${PLAYER}, for every device.`)),
+    el('div.setting-inline', input, el('button.btn', { type: 'button', dataset: { k: `${list}-save` }, onclick: store }, 'Save')));
+  return { chips, saveRow };
+}
+
+const near = (a, b) => Math.abs((+a || 0) - (+b || 0)) < 0.01;
 
 // --- equalizer --------------------------------------------------------------------------------
 
@@ -3156,7 +3191,7 @@ function eqGraph(gains) {
   return { node: el('div.eq-graph-wrap', svg), update };
 }
 
-function equalizerSection(eq, save, section) {
+function equalizerSection(eq, save, section, saved = []) {
   const gains = EQ_BANDS.map((_, i) => +(eq.gains?.[i] ?? 0));
   let preamp = +(eq.preamp ?? 0);
   let preset = eq.preset || 'flat';
@@ -3188,7 +3223,13 @@ function equalizerSection(eq, save, section) {
       p[4].forEach((g, i) => { gains[i] = g; });
       send(true);
     });
-  rows.push(presetRow, graph.node);
+  const mine = savedPresets({
+    list: 'eqPresets', saved, save, what: 'equalizer',
+    same: (p) => near(p.preamp, eq.preamp) && EQ_BANDS.every((_, i) => near(p.gains?.[i], eq.gains?.[i])),
+    current: () => ({ preamp, gains: [...gains] }),
+    apply: (p) => save({ eq: { enabled: true, preset: 'custom', preamp: p.preamp, gains: [...p.gains] } }, true),
+  });
+  rows.push(presetRow, mine.chips, graph.node);
   rows.push(rangeRow('Preamp', 'Turn it down to make room for boosts, so loud passages don’t have to be held back.', {
     key: 'eq-preamp', min: -12, max: 6, step: 0.5, value: preamp, text: dbText,
     onChange: (v) => { preamp = v; send(); },
@@ -3198,11 +3239,11 @@ function equalizerSection(eq, save, section) {
     text: (v) => { if (gains[i] !== v) { gains[i] = v; graph.update(gains); markCustom(); } return dbText(v); },
     onChange: () => send(),
   })));
-  rows.push(bands);
+  rows.push(bands, mine.saveRow);
   return section('Equalizer', ...rows);
 }
 
-function surroundSection(u, output, save, section) {
+function surroundSection(u, output, save, section, saved = []) {
   const layout = u.layout || 'stereo';
   const matrixFor = (preset, lay) => preset[lay].map((c) => ({ ...c }));
   const pick = (lay, presetId) => {
@@ -3238,8 +3279,24 @@ function surroundSection(u, output, save, section) {
       ...UPMIX_PRESETS.map((p) => [p.id, p.name, p.hint]),
       ['custom', 'Custom', 'Your own matrix, below.'],
     ], custom ? 'custom' : u.preset, (v) => { if (v !== 'custom') pick(layout, v); else save({ upmix: { ...u, preset: 'custom' } }, true); }));
-    rows.push(matrixEditor(u, save));
   }
+
+  // Saved matrices, of any layout: one of another layout switches to it.
+  const sameChannels = (a = [], b = []) => a.length === b.length &&
+    a.every((c, i) => ['l', 'r', 'delay', 'lowpass'].every((k) => near(c[k], b[i]?.[k])));
+  const mine = savedPresets({
+    list: 'upmixPresets', saved, save, what: 'upmix',
+    label: (p) => (p.layout === layout ? p.name : `${p.name} · ${p.layout}`),
+    same: (p) => p.layout === layout && near(p.gainDb, u.gainDb) && sameChannels(p.channels, u.channels),
+    // The matrix editor sends its edits shortly after: the TV's latest is the one to keep.
+    current: () => {
+      const c = state?.audio?.upmix || u;
+      return { layout: c.layout, gainDb: c.gainDb ?? 0, channels: (c.channels || []).map((x) => ({ ...x })) };
+    },
+    apply: (p) => save({ upmix: { layout: p.layout, preset: 'custom', gainDb: p.gainDb, channels: p.channels.map((x) => ({ ...x })) } }, true),
+  });
+  if (mine.chips) rows.push(mine.chips);
+  if (layout !== 'stereo') rows.push(matrixEditor(u, save), mine.saveRow);
   return section('Surround', ...rows);
 }
 
