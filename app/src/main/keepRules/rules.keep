@@ -10,6 +10,13 @@
     @android.webkit.JavascriptInterface <methods>;
 }
 
+# Kotlin's multifile classes (StringsKt = StringsKt__StringBuilderKt extends StringsKt__IndentKt
+# extends ...) are package-private parts of one chain. R8 moved some of them to the default
+# package while their superclass stayed behind, and the release build crashed at start with
+# IllegalAccessError ("Class kotlin.text.k extended by class um0 is inaccessible"). Renaming them
+# is fine; moving them out of their packages is not.
+-keeppackagenames kotlin.**,kotlinx.**
+
 # Started by name as the shell user (app_process), never called from the app itself.
 -keep class jezaus.tevas.luneplayer.cec.CecShell {
     public static void main(java.lang.String[]);
