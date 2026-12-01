@@ -2723,6 +2723,52 @@ function focusLost() {
     !focusScope().some((root) => root.contains(a));
 }
 
+/*
+ * Focus that falls out from under the remote: a button that disables itself while it works
+ * (Check now, Save, Set up), or a control redrawn with new state. The browser parks it on the
+ * page body, and the next arrow would start again from the top. It goes back instead: to the same
+ * control once it can take focus again, to the control redrawn in its place (same data-k), or,
+ * when the user moves on before that, to whatever is nearest where it was.
+ */
+let lastFocus = null;
+let focusRescue = 0;
+
+function recoverFocus(nearby = false) {
+  const f = lastFocus;
+  if (!f) return false;
+  const all = candidates();
+  let n = f.node.isConnected && !f.node.disabled && all.includes(f.node) ? f.node : null;
+  if (!n && f.key) n = all.find((c) => c.dataset?.k === f.key && !c.disabled);
+  if (!n && nearby) {
+    const cx = f.rect.left + f.rect.width / 2, cy = f.rect.top + f.rect.height / 2;
+    let best = Infinity;
+    for (const c of all) {
+      if (c.disabled || c.closest('#sidebar')) continue;
+      const r = c.getBoundingClientRect();
+      const d = Math.hypot(r.left + r.width / 2 - cx, r.top + r.height / 2 - cy);
+      if (d < best) { best = d; n = c; }
+    }
+  }
+  if (!n) return false;
+  focusEl(n);
+  return true;
+}
+
+if (TV) {
+  document.addEventListener('focusout', (e) => {
+    if (e.relatedTarget || e.target === document.body) return; // moving on to another control
+    const t = e.target;
+    lastFocus = { node: t, key: t.dataset?.k, rect: t.getBoundingClientRect() };
+    clearInterval(focusRescue);
+    let tries = 0;
+    // Settled a moment later: a whole app losing focus (a system dialog) keeps its activeElement.
+    focusRescue = setInterval(() => {
+      if (!focusLost() || recoverFocus() || ++tries > 150) clearInterval(focusRescue); // up to 30 s
+    }, 200);
+  });
+  document.addEventListener('focusin', () => clearInterval(focusRescue));
+}
+
 // After a long press opens a menu, the still-held OK must not activate the menu's first item.
 let swallowEnterUntilUp = false;
 for (const type of ['keydown', 'keypress', 'keyup']) {
@@ -2820,7 +2866,7 @@ if (TV) {
       return; // text fields keep Left/Right for the caret
     }
     e.preventDefault();
-    if (focusLost()) return focusFirst();
+    if (focusLost()) return recoverFocus(true) || focusFirst();
     focusEl(nearest(a, dir));
   });
 
@@ -3114,10 +3160,12 @@ const near = (a, b) => Math.abs((+a || 0) - (+b || 0)) < 0.01;
 
 // --- equalizer --------------------------------------------------------------------------------
 
-// One peaking filter per octave band, like EqualizerProcessor on the app side (same Q, same
-// formulas), so the curve drawn here is the one heard.
+// One peaking filter per octave band, 1.5 octaves wide so neighbours blend into a smooth curve,
+// each one's gain solved for the curve to pass through every band's setting: EqualizerProcessor
+// on the app side, same widths, formulas and solver, so the curve drawn here is the one heard.
 const EQ_BANDS = [31, 62, 125, 250, 500, 1000, 2000, 4000, 8000, 16000];
-const EQ_Q = 1.41;
+const EQ_BW = 1.5; // octaves (EqualizerProcessor.BANDWIDTH)
+const EQ_RATE = 48000;
 const EQ_PRESETS = [
   ['flat', 'Flat', 'No change: the song as mixed.', 0, [0, 0, 0, 0, 0, 0, 0, 0, 0, 0]],
   ['bass', 'Bass boost', 'More low end, for small speakers or quiet listening.', -4, [6, 5, 4, 2, 0, 0, 0, 0, 0, 0]],
@@ -3137,22 +3185,61 @@ const EQ_PRESETS = [
 const bandName = (hz) => (hz >= 1000 ? `${hz / 1000} kHz` : `${hz} Hz`);
 const dbText = (v) => (Math.abs(v) < 0.05 ? '0 dB' : `${v > 0 ? '+' : '−'}${Math.abs(v).toFixed(Number.isInteger(v) ? 0 : 1)} dB`);
 
-/** The equalizer's response at [hz] (dB): the bands' peaking filters in a row. */
-function eqResponse(gains, hz, rate = 48000) {
-  let total = 0;
+/** One band's peaking filter ([f] Hz, [g] dB, EQ_BW octaves; RBJ's BW form) at [hz], in dB. */
+function eqBandDb(f, g, hz, rate = EQ_RATE) {
+  if (Math.abs(g) < 1e-9) return 0;
+  const A = 10 ** (g / 40), w0 = (2 * Math.PI * f) / rate;
+  const alpha = Math.sin(w0) * Math.sinh((Math.LN2 / 2) * EQ_BW * (w0 / Math.sin(w0)));
+  const c = Math.cos(w0), a0 = 1 + alpha / A;
+  const b0 = (1 + alpha * A) / a0, b1 = (-2 * c) / a0, b2 = (1 - alpha * A) / a0, a1 = b1, a2 = (1 - alpha / A) / a0;
   const w = (2 * Math.PI * hz) / rate;
   const cw = Math.cos(w), c2 = Math.cos(2 * w), sw = Math.sin(w), s2 = Math.sin(2 * w);
-  EQ_BANDS.forEach((f, i) => {
-    const g = gains[i] || 0;
-    if (Math.abs(g) < 0.05) return;
-    const A = 10 ** (g / 40), w0 = (2 * Math.PI * f) / rate;
-    const alpha = Math.sin(w0) / (2 * EQ_Q), c = Math.cos(w0), a0 = 1 + alpha / A;
-    const b0 = (1 + alpha * A) / a0, b1 = (-2 * c) / a0, b2 = (1 - alpha * A) / a0, a1 = b1, a2 = (1 - alpha / A) / a0;
-    const nr = b0 + b1 * cw + b2 * c2, ni = -(b1 * sw + b2 * s2);
-    const dr = 1 + a1 * cw + a2 * c2, di = -(a1 * sw + a2 * s2);
-    total += 10 * Math.log10((nr * nr + ni * ni) / (dr * dr + di * di));
-  });
-  return total;
+  const nr = b0 + b1 * cw + b2 * c2, ni = -(b1 * sw + b2 * s2);
+  const dr = 1 + a1 * cw + a2 * c2, di = -(a1 * sw + a2 * s2);
+  return 10 * Math.log10((nr * nr + ni * ni) / (dr * dr + di * di));
+}
+
+/** a · x = b, Gaussian elimination with partial pivoting (EqualizerProcessor.solve). */
+function eqSolve(a, b) {
+  const n = b.length;
+  const m = a.map((row, i) => [...row, b[i]]);
+  for (let col = 0; col < n; col++) {
+    let p = col;
+    for (let r = col + 1; r < n; r++) if (Math.abs(m[r][col]) > Math.abs(m[p][col])) p = r;
+    [m[col], m[p]] = [m[p], m[col]];
+    const pivot = m[col][col];
+    if (Math.abs(pivot) < 1e-12) continue;
+    for (let r = 0; r < n; r++) {
+      if (r === col) continue;
+      const f = m[r][col] / pivot;
+      if (f) for (let k = col; k <= n; k++) m[r][k] -= f * m[col][k];
+    }
+  }
+  return m.map((row, i) => (Math.abs(row[i]) < 1e-12 ? 0 : row[n] / row[i]));
+}
+
+/**
+ * The filters' gains for the curve to pass through [target] (dB per band) at each band's centre
+ * (EqualizerProcessor.filterGains): an interaction matrix at a 12 dB prototype, solved, refined
+ * three times against the real response, clamped to ±24 dB.
+ */
+function eqFilterGains(target) {
+  if (target.every((t) => Math.abs(t || 0) < 0.01)) return EQ_BANDS.map(() => 0);
+  const P = 12;
+  const B = EQ_BANDS.map((fi) => EQ_BANDS.map((fj) => eqBandDb(fj, P, fi) / P));
+  const t = EQ_BANDS.map((_, i) => +target[i] || 0);
+  const g = eqSolve(B, t);
+  for (let it = 0; it < 3; it++) {
+    const err = EQ_BANDS.map((fi, i) => t[i] - EQ_BANDS.reduce((s, fj, j) => s + eqBandDb(fj, g[j], fi), 0));
+    const d = eqSolve(B, err);
+    for (let j = 0; j < g.length; j++) g[j] = Math.max(-24, Math.min(24, g[j] + d[j]));
+  }
+  return g;
+}
+
+/** The equalizer's response at [hz] (dB), for filters set to [filterGains] (eqFilterGains). */
+function eqResponse(filterGains, hz) {
+  return EQ_BANDS.reduce((s, f, i) => s + eqBandDb(f, filterGains[i] || 0, hz), 0);
 }
 
 /** The curve, with a 0 dB line and ±12 dB guides; [update] redraws it for new gains. */
@@ -3178,14 +3265,18 @@ function eqGraph(gains) {
   });
   const fill = add('path', { class: 'fill' });
   const line = add('path', { class: 'curve' });
+  // Each band's setting, which the curve passes through.
+  const dots = EQ_BANDS.map((f) => add('circle', { cx: x(f), r: 3.5, class: 'point' }));
   const update = (g) => {
+    const fg = eqFilterGains(g);
     const pts = [];
     for (let i = 0; i <= 120; i++) {
       const hz = 20 * 1000 ** (i / 120);
-      pts.push(`${x(hz).toFixed(1)},${y(eqResponse(g, hz)).toFixed(1)}`);
+      pts.push(`${x(hz).toFixed(1)},${y(eqResponse(fg, hz)).toFixed(1)}`);
     }
     line.setAttribute('d', `M${pts.join('L')}`);
     fill.setAttribute('d', `M0,${y(0)}L${pts.join('L')}L${W},${y(0)}Z`);
+    dots.forEach((d, i) => d.setAttribute('cy', y(+g[i] || 0).toFixed(1)));
   };
   update(gains);
   return { node: el('div.eq-graph-wrap', svg), update };

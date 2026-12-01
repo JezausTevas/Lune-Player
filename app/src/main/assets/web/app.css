@@ -766,6 +766,7 @@ input[type=range]:hover::-webkit-slider-runnable-track { background: linear-grad
 .eq-graph .curve { fill: none; stroke: var(--primary-bright); stroke-width: 2.5; stroke-linejoin: round; }
 .eq-graph .fill { fill: color-mix(in oklab, var(--primary) 22%, transparent); stroke: none; }
 .eq-graph .label { fill: var(--muted-foreground); font-size: 11px; text-anchor: middle; }
+.eq-graph .point { fill: var(--background); stroke: var(--primary-bright); stroke-width: 2; }
 .eq-bands .setting { padding: 8px 18px; margin-bottom: 4px; }
 .eq-bands .setting-title { font-size: 14px; font-variant-numeric: tabular-nums; }
 .sound .eq-bands .setting-slider { flex-basis: 420px; }
