@@ -1749,25 +1749,9 @@ const lyricsView = (() => {
   let active = -2;
   let open = false;
   let userScrolledAt = 0;
-  let syncLabel = null;
 
-  // The TV's lyrics timing (see AppSettings.lyricsOffsetMs): ms to show them earlier. A change made
-  // here counts at once, until the TV's state says the same.
-  let pendingOffset = null;
-  function offset() {
-    if (pendingOffset !== null && tvSettings().lyricsOffset === pendingOffset) pendingOffset = null;
-    return pendingOffset ?? (tvSettings().lyricsOffset ?? LYRICS_OFFSET_DEFAULT);
-  }
-  const sendOffset = debounce(() => saveTvSetting({ lyricsOffset: pendingOffset }), 400);
-  function nudge(by) {
-    pendingOffset = Math.max(-OFFSET_MAX, Math.min(OFFSET_MAX, offset() + by));
-    sendOffset();
-    showOffset();
-    if (synced()) tick(positionNow());
-  }
-  function showOffset() {
-    if (syncLabel) syncLabel.textContent = offsetText(offset());
-  }
+  /** The TV's lyrics timing (AppSettings.lyricsOffsetMs, set in Settings): ms to show them earlier. */
+  const offset = () => tvSettings().lyricsOffset ?? LYRICS_OFFSET_DEFAULT;
 
   function ask(c) {
     if (!asked.has(c.videoId)) {
@@ -1816,16 +1800,6 @@ const lyricsView = (() => {
         }, words || ln.text || '♪');
       });
       body = [el('div.ly-pad'), ...nodes, el('div.ly-pad'), el('div.ly-source', `Lyrics from ${l.source}`)];
-      if (l.synced) {
-        // Set by ear: lyrics that trail the singing want "Earlier".
-        syncLabel = el('span.ly-sync-value');
-        body.push(el('div.ly-sync',
-          el('span', 'Timing'),
-          el('button.chip', { type: 'button', title: 'Show lyrics later', onclick: () => nudge(-OFFSET_STEP) }, 'Later'),
-          syncLabel,
-          el('button.chip', { type: 'button', title: 'Show lyrics earlier', onclick: () => nudge(OFFSET_STEP) }, 'Earlier')));
-        showOffset();
-      }
     }
     np.lyrics.replaceChildren(...body);
     np.lyrics.classList.toggle('synced', synced());
@@ -1914,9 +1888,9 @@ const lyricsView = (() => {
     if (open && synced()) { active = -2; tick(positionNow(), true); }
   }
 
-  /** The TV's setting changed (maybe from another device). */
+  /** The TV's settings changed (maybe from another device): a new timing counts at once. */
   function settingsChanged() {
-    showOffset();
+    if (synced()) tick(positionNow());
   }
 
   // Reading ahead or back holds the auto-scroll off for a few seconds.
@@ -1938,13 +1912,25 @@ const lyricsView = (() => {
 /**
  * The visualiser: the TV analyses the audio it plays (see Spectrum on the app side) and streams
  * the frequency bands of what is being heard from /api/spectrum as Server-Sent Events, ~40 a
- * second. Bars rise along the bottom, mirrored from the middle (bass) outwards (treble); the beat
- * makes the cover pulse and glow.
+ * second. The spectrum rises along the bottom, mirrored from the middle (bass) outwards (treble),
+ * in the chosen style (BAR_STYLES); the beat makes the cover pulse and glow.
  */
 const viz = (() => {
   const BANDS = 48;
   const target = new Float32Array(BANDS);
   const shown = new Float32Array(BANDS);
+  // Waves: two slower followers of `shown`, for the layers behind. Peaks: where each cap is.
+  const slow1 = new Float32Array(BANDS);
+  const slow2 = new Float32Array(BANDS);
+  const peak = new Float32Array(BANDS);
+  // A curve's points across the screen: the treble edge, the bands mirrored, the other edge.
+  const xs = new Float32Array(BANDS * 2 + 2);
+  const ys = new Float32Array(BANDS * 2 + 2);
+  let style = 'bars';
+  const barStyle = () => {
+    const s = (TV ? tvSettings().tvBarStyle : localStorage.getItem(BAR_STYLE_KEY)) || 'bars';
+    return BAR_STYLES.some(([k]) => k === s) ? s : 'bars';
+  };
   let running = false, raf = 0, w = 0, h = 0, scale = 1, bassShown = 0, bassAvg = 0;
   let feed = null;
   let artRect = null, artRectAt = 0;
@@ -2125,28 +2111,113 @@ const viz = (() => {
       g.fillRect(cx - rad, cy - rad, rad * 2, rad * 2);
     }
 
-    // Spectrum bars along the bottom, mirrored around the middle.
-    const n = BANDS * 2;
-    const slot = w / n;
-    const bw = Math.max(1, slot * 0.62);
-    // Strength: how tall (up to 60 % of the screen in overdrive) and how vivid.
-    const maxH = h * 0.3 * fx.bars;
-    const fill = g.createLinearGradient(0, h, 0, h - Math.max(1, maxH));
-    fill.addColorStop(0, `rgba(${r},${gg},${b},${Math.min(1, 0.75 * Math.sqrt(fx.bars)).toFixed(3)})`);
-    fill.addColorStop(1, `rgba(${r},${gg},${b},0.05)`);
-    g.fillStyle = fill;
-    for (let i = 0; fx.bars > 0 && i < BANDS; i++) {
-      const v = shown[i];
-      if (v < 0.01) continue;
-      const bh = Math.pow(v, 2.2) * maxH;
-      const off = (i + 0.5) * slot - bw / 2;
-      g.fillRect(w / 2 + off, h - bh, bw, bh);
-      g.fillRect(w / 2 - off - bw, h - bh, bw, bh);
-    }
+    if (fx.bars > 0) drawSpectrum(g, r, gg, b);
 
     if (fx.pulse > 0) np.art.style.setProperty('--pulse', (1 + bassShown * 0.045 * fx.pulse).toFixed(4));
     // Stronger flashes: a darker rest and a brighter beat.
     if (fx.beat > 0) np.bg.style.setProperty('--beat', Math.min(1, 0.8 - 0.12 * (fx.beat - 1) + bassShown * 0.35 * fx.beat).toFixed(3));
+  }
+
+  /**
+   * The spectrum along the bottom, mirrored around the middle, in the chosen style. Strength
+   * (fx.bars): how tall (up to 60 % of the screen in overdrive) and how vivid.
+   */
+  function drawSpectrum(g, r, gg, b) {
+    const slot = w / (BANDS * 2);
+    const maxH = h * 0.3 * fx.bars;
+    const vivid = Math.min(1, 0.75 * Math.sqrt(fx.bars));
+    const height = (v) => Math.pow(v, 2.2) * maxH;
+    const rgba = (a, k = 0) => {
+      // k: 0 the accent, towards 1 lighter (the front layer stands out from those behind).
+      const mix = (c) => Math.round(c + (255 - c) * k);
+      return `rgba(${mix(r)},${mix(gg)},${mix(b)},${Math.max(0, Math.min(1, a)).toFixed(3)})`;
+    };
+    // Vertical: strong at the bottom, fading out towards the top of the tallest reach.
+    const fade = (bottom, top, k = 0) => {
+      const f = g.createLinearGradient(0, h, 0, h - Math.max(1, maxH * 1.15));
+      f.addColorStop(0, rgba(bottom, k));
+      f.addColorStop(1, rgba(top, k));
+      return f;
+    };
+
+    if (style === 'curve' || style === 'waves') {
+      if (style === 'waves') {
+        // Behind: two slower, taller, fainter layers; each trails the one in front.
+        for (let i = 0; i < BANDS; i++) {
+          slow1[i] += (shown[i] - slow1[i]) * 0.09;
+          slow2[i] += (shown[i] - slow2[i]) * 0.04;
+        }
+        curve(g, slow2, height, 1.25, fade(0.32 * vivid, 0.02), null);
+        curve(g, slow1, height, 1.1, fade(0.45 * vivid, 0.03, 0.15), null);
+      }
+      curve(g, shown, height, 1, fade(0.7 * vivid, 0.06, style === 'waves' ? 0.3 : 0),
+        rgba(Math.min(1, 0.95 * vivid + 0.1), 0.35));
+      return;
+    }
+
+    // Bars (and bars with peak caps), from the middle out.
+    const bw = Math.max(1, slot * (style === 'peaks' ? 0.5 : 0.62));
+    g.fillStyle = fade(vivid, 0.05);
+    for (let i = 0; i < BANDS; i++) {
+      const v = shown[i];
+      if (v < 0.01) continue;
+      const bh = height(v);
+      const off = (i + 0.5) * slot - bw / 2;
+      g.fillRect(w / 2 + off, h - bh, bw, bh);
+      g.fillRect(w / 2 - off - bw, h - bh, bw, bh);
+    }
+    if (style !== 'peaks') return;
+    // Caps: jump up with a peak, then float down slowly.
+    const capH = Math.max(1, 3 * scale);
+    g.fillStyle = rgba(Math.min(1, vivid + 0.15), 0.4);
+    for (let i = 0; i < BANDS; i++) {
+      peak[i] = Math.max(shown[i], peak[i] - 0.006);
+      if (peak[i] < 0.02) continue;
+      const y = h - height(peak[i]) - capH * 2;
+      const off = (i + 0.5) * slot - bw / 2;
+      g.fillRect(w / 2 + off, y, bw, capH);
+      g.fillRect(w / 2 - off - bw, y, bw, capH);
+    }
+  }
+
+  /**
+   * One filled curve through the bands (mirrored around the middle, out to both edges), its top
+   * smoothed with quadratic curves through the midpoints; [line]: a stroke along the top.
+   */
+  function curve(g, vals, height, mult, fill, line) {
+    const slot = w / (BANDS * 2);
+    const last = xs.length - 1;
+    xs[0] = 0;
+    ys[0] = h - height(vals[BANDS - 1]) * mult;
+    for (let i = 0; i < BANDS; i++) {
+      const y = h - height(vals[i]) * mult;
+      xs[BANDS - i] = w / 2 - (i + 0.5) * slot; ys[BANDS - i] = y; // left, treble at the edge
+      xs[BANDS + 1 + i] = w / 2 + (i + 0.5) * slot; ys[BANDS + 1 + i] = y; // right
+    }
+    xs[last] = w;
+    ys[last] = ys[0];
+    const top = () => {
+      g.moveTo(xs[0], ys[0]);
+      for (let i = 1; i < last; i++) {
+        g.quadraticCurveTo(xs[i], ys[i], (xs[i] + xs[i + 1]) / 2, (ys[i] + ys[i + 1]) / 2);
+      }
+      g.lineTo(xs[last], ys[last]);
+    };
+    // The area first, then the edge over it, so the fill doesn't cover half the line.
+    g.beginPath();
+    top();
+    g.lineTo(w, h);
+    g.lineTo(0, h);
+    g.closePath();
+    g.fillStyle = fill;
+    g.fill();
+    if (!line) return;
+    g.beginPath();
+    top();
+    g.strokeStyle = line;
+    g.lineWidth = Math.max(1, 2 * scale);
+    g.lineJoin = 'round';
+    g.stroke();
   }
 
   window.addEventListener('resize', () => { if (running) resize(); });
@@ -2156,6 +2227,7 @@ const viz = (() => {
       if (running) return;
       running = true;
       checkReset();
+      style = barStyle();
       fx = effective();
       applyFx();
       // The cover's entrance animation and first layout aren't representative: measure after.
@@ -2183,6 +2255,7 @@ const viz = (() => {
     /** Settings changed (here, or the TV's from another device): use the effects they ask for. */
     refresh() {
       checkReset();
+      style = barStyle();
       const want = effective();
       if (JSON.stringify(want) === JSON.stringify(fx)) return;
       fx = want;
@@ -2199,6 +2272,9 @@ const viz = (() => {
       cancelAnimationFrame(raf);
       disconnect();
       shown.fill(0);
+      slow1.fill(0);
+      slow2.fill(0);
+      peak.fill(0);
       bassShown = 0;
       bassAvg = 0;
     },
@@ -3577,6 +3653,15 @@ if (new URLSearchParams(location.search).has('remote')) {
 
 const FX_MODE_KEY = 'jt.fxMode';
 const FX_CUSTOM_KEY = 'jt.fxCustom';
+const BAR_STYLE_KEY = 'jt.barStyle';
+
+/** How the spectrum is drawn (viz.drawSpectrum; AppSettings.BAR_STYLES on the TV). */
+const BAR_STYLES = [
+  ['bars', 'Bars', 'Frequency bars, mirrored from the middle.'],
+  ['peaks', 'Bars & peaks', 'Bars with caps that float down slowly after each peak.'],
+  ['curve', 'Curve', 'A smooth, filled curve, like the equalizer’s, moving with the music.'],
+  ['waves', 'Waves', 'Three layered curves, each following the music a little more slowly than the one in front.'],
+];
 
 /** The full-screen effects that can be switched one by one (AppSettings.FX_KEYS on the TV). */
 const EFFECTS = [
@@ -3585,7 +3670,7 @@ const EFFECTS = [
   ['glow', 'Glow behind the cover', 'A coloured glow that breathes with the bass.'],
   ['pulse', 'Cover pulses with the beat', 'The cover grows a little on every beat.'],
   ['float', 'Floating cover', 'The cover sways gently.'],
-  ['bars', 'Spectrum bars', 'Frequency bars along the bottom of the screen.'],
+  ['bars', 'Spectrum', 'The music’s frequencies along the bottom of the screen, in the style chosen above.'],
   ['smooth', 'Smooth lyrics', 'Words light up as they are sung, with a softer edge the stronger it is, and the lyrics glide to the current line.'],
 ];
 
@@ -3654,6 +3739,7 @@ function effectsSettings(title, store) {
       store.save(v, v === 'custom' ? { ...levels } : null);
       fill();
     }),
+    store.style && choiceRow('Spectrum style', BAR_STYLES, store.style(), (v) => store.saveStyle(v)),
     list);
 }
 
@@ -3671,7 +3757,7 @@ function lyricsTimingRow(value) {
   return el('div.setting.strength',
     el('div.setting-text',
       el('div.setting-title', 'Lyrics timing'),
-      el('div.setting-desc', 'If the words light up after they are sung, move this towards Earlier. The delay depends on the device and what its sound goes through (a TV, a soundbar, Bluetooth). You can also adjust it under the lyrics in full screen.')),
+      el('div.setting-desc', 'If the words light up after they are sung, move this towards Earlier. The delay depends on the device and what its sound goes through (a TV, a soundbar, Bluetooth).')),
     el('div.setting-slider', range, label));
 }
 
@@ -3917,6 +4003,8 @@ function pageSettings() {
       if (fx) localStorage.setItem(FX_CUSTOM_KEY, JSON.stringify(fx));
       viz.refresh();
     },
+    style: () => localStorage.getItem(BAR_STYLE_KEY) || 'bars',
+    saveStyle: (v) => { localStorage.setItem(BAR_STYLE_KEY, v); viz.refresh(); },
   });
   const tv = section(cap(PLAYER),
     deviceNameRow(s),
@@ -3933,6 +4021,8 @@ function pageSettings() {
       mode: () => s.tvEffects || 'auto',
       fx: () => s.tvFx || {},
       save: (mode, fx) => saveTvSetting(fx ? { tvEffects: mode, tvFx: fx } : { tvEffects: mode }),
+      style: () => s.tvBarStyle || 'bars',
+      saveStyle: (v) => saveTvSetting({ tvBarStyle: v }),
     }),
     !phoneApp && switchRow('Move the background against burn-in', 'Every so often the full-screen background shifts a little, so nothing stays put on an OLED screen.',
       s.tvBurnIn !== false, (v) => saveTvSetting({ tvBurnIn: v })),

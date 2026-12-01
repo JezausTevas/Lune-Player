@@ -225,7 +225,7 @@ class PlayerService : Service() {
             .setMediaButtonPreferences(listOf(
                 // Media3 has no "close" icon constant: Android's own ✕.
                 CommandButton.Builder(CommandButton.ICON_UNDEFINED)
-                    .setCustomIconResId(android.R.drawable.ic_menu_close_clear_cancel)
+                    .setCustomIconResId(R.drawable.ic_close)
                     .setDisplayName(getString(R.string.action_exit))
                     .setSessionCommand(exitCommand)
                     .build()
@@ -430,17 +430,18 @@ class PlayerService : Service() {
             artwork(song.thumbnail)?.let { b.setLargeIcon(it) }
             // A remote in the shade (and on the lock screen): previous, play/pause, next. Android 13+
             // draws its media controls from the MediaSession instead; older versions use these.
+            // The app's own plain icons: Android's ic_media_* come framed on many devices.
             val playing = controller.player.playWhenReady
-            b.addAction(android.R.drawable.ic_media_previous, getString(R.string.action_previous), serviceAction(ACTION_PREVIOUS))
+            b.addAction(R.drawable.ic_skip_previous, getString(R.string.action_previous), serviceAction(ACTION_PREVIOUS))
             b.addAction(
-                if (playing) android.R.drawable.ic_media_pause else android.R.drawable.ic_media_play,
+                if (playing) R.drawable.ic_pause else R.drawable.ic_play,
                 getString(if (playing) R.string.action_pause else R.string.action_play),
                 serviceAction(ACTION_TOGGLE),
             )
-            b.addAction(android.R.drawable.ic_media_next, getString(R.string.action_next), serviceAction(ACTION_NEXT))
+            b.addAction(R.drawable.ic_skip_next, getString(R.string.action_next), serviceAction(ACTION_NEXT))
         }
         // ✕: stop playing, close the app and stop this service.
-        b.addAction(android.R.drawable.ic_menu_close_clear_cancel, getString(R.string.action_exit), serviceAction(ACTION_EXIT))
+        b.addAction(R.drawable.ic_close, getString(R.string.action_exit), serviceAction(ACTION_EXIT))
         if (song == null) {
             b.setContentTitle(getString(R.string.app_name))
                 .setContentText(
@@ -541,14 +542,14 @@ class PlayerService : Service() {
             // Which player: shown in the notification's header, beside the app's name.
             .setSubText(getString(R.string.remote_on, now.deviceName))
         artwork(now.thumbnail)?.let { b.setLargeIcon(it) }
-        b.addAction(android.R.drawable.ic_media_previous, getString(R.string.action_previous), serviceAction(ACTION_REMOTE_PREVIOUS))
+        b.addAction(R.drawable.ic_skip_previous, getString(R.string.action_previous), serviceAction(ACTION_REMOTE_PREVIOUS))
         b.addAction(
-            if (now.playing) android.R.drawable.ic_media_pause else android.R.drawable.ic_media_play,
+            if (now.playing) R.drawable.ic_pause else R.drawable.ic_play,
             getString(if (now.playing) R.string.action_pause else R.string.action_play),
             serviceAction(ACTION_REMOTE_TOGGLE),
         )
-        b.addAction(android.R.drawable.ic_media_next, getString(R.string.action_next), serviceAction(ACTION_REMOTE_NEXT))
-        if (withExit) b.addAction(android.R.drawable.ic_menu_close_clear_cancel, getString(R.string.action_exit), serviceAction(ACTION_EXIT))
+        b.addAction(R.drawable.ic_skip_next, getString(R.string.action_next), serviceAction(ACTION_REMOTE_NEXT))
+        if (withExit) b.addAction(R.drawable.ic_close, getString(R.string.action_exit), serviceAction(ACTION_EXIT))
         r.session?.let { s ->
             b.setStyle(MediaStyleNotificationHelper.MediaStyle(s).setShowActionsInCompactView(0, 1, 2))
         }

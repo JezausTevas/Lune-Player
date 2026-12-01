@@ -53,6 +53,8 @@ class AppSettings(context: Context) {
         // Custom: which effects are on (missing ones are on).
         .put("tvFx", runCatching { JSONObject(prefs.getString(KEY_TV_FX, "{}")!!) }.getOrDefault(JSONObject()))
         .put("tvBurnIn", prefs.getBoolean(KEY_TV_BURN_IN, true))
+        // How the spectrum is drawn on the TV's full screen (the web UI's BAR_STYLES).
+        .put("tvBarStyle", prefs.getString(KEY_TV_BAR_STYLE, "bars"))
         .put("fxResetAt", prefs.getLong(KEY_FX_RESET_AT, 0L))
         .put("lyricsOffset", lyricsOffsetMs)
         .put("deviceName", customDeviceName)
@@ -83,6 +85,7 @@ class AppSettings(context: Context) {
             e.putInt(KEY_LYRICS_OFFSET, changes.optInt("lyricsOffset").coerceIn(-LYRICS_OFFSET_MAX, LYRICS_OFFSET_MAX))
         }
         changes.optString("tvEffects").takeIf { it in EFFECTS }?.let { e.putString(KEY_TV_EFFECTS, it) }
+        changes.optString("tvBarStyle").takeIf { it in BAR_STYLES }?.let { e.putString(KEY_TV_BAR_STYLE, it) }
         changes.optJSONObject("tvFx")?.let { fx ->
             // Each effect's strength, 0 (off) to 2 (200 %, overdrive); on/off from earlier versions
             // count as 1 and 0.
@@ -112,6 +115,7 @@ class AppSettings(context: Context) {
         private const val KEY_ALLOW_NETWORK = "allow_network"
         private const val KEY_TV_EFFECTS = "tv_effects"
         private const val KEY_TV_BURN_IN = "tv_burn_in"
+        private const val KEY_TV_BAR_STYLE = "tv_bar_style"
         private const val KEY_FX_RESET_AT = "fx_reset_at"
         private const val KEY_TV_FX = "tv_fx"
         private const val KEY_LYRICS_OFFSET = "lyrics_offset_ms"
@@ -122,6 +126,8 @@ class AppSettings(context: Context) {
         const val LYRICS_OFFSET_DEFAULT = 400
         // "high"…"off" are the fixed levels of earlier versions, still understood by the page.
         val EFFECTS = setOf("auto", "custom", "high", "medium", "low", "off")
+        /** The spectrum's looks (the web UI's BAR_STYLES). */
+        val BAR_STYLES = setOf("bars", "peaks", "curve", "waves")
         /** The full-screen effects that can be switched one by one (see the web UI's `EFFECTS`). */
         val FX_KEYS = listOf("drift", "beat", "glow", "pulse", "float", "bars", "smooth")
     }
