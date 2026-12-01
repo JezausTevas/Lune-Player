@@ -221,7 +221,8 @@ function cardToSong(c) {
 function openIfPlaying(videoId) {
   if (!videoId || videoId !== state?.current?.videoId) return false;
   closeMenu();
-  if (queueOpen) toggleQueue(); // the queue panel would sit over the player
+  // The queue panel would sit over the player (in landscape it goes beside it, and stays).
+  if (queueOpen && !SIDE_BY_SIDE.matches) toggleQueue();
   openNowPlaying();
   return true;
 }
@@ -782,6 +783,15 @@ async function route() {
 let lastHash = location.hash;
 /** The phone layout (app.css): tab bar at the bottom, the queue full-screen. */
 const PHONE_LAYOUT = matchMedia('(max-width: 760px)');
+/**
+ * Landscape: the queue opens beside the full-screen player (which makes room for it), so both can
+ * be open. Portrait: one at a time, each taking the whole screen on a phone.
+ */
+const SIDE_BY_SIDE = matchMedia('(orientation: landscape)');
+SIDE_BY_SIDE.addEventListener?.('change', () => {
+  // Turned to portrait with both open: the player stays, the queue (now over it) closes.
+  if (!SIDE_BY_SIDE.matches && npOpen && queueOpen) toggleQueue();
+});
 /** Per page: which item had the remote's focus, so Back returns to it. */
 const focusMemory = new Map();
 // Recorded as focus moves (by the time the hash changes, focus may already have left the item).
@@ -1486,9 +1496,10 @@ function npShell() {
 
 function openNowPlaying() {
   if (!state?.current) return;
-  // Phones: the queue covers the whole screen, above the player; it would hide it (and the bar,
-  // which the player replaces). Opening the player puts it on top. (Its Queue tab brings it back.)
-  if (queueOpen && PHONE_LAYOUT.matches) toggleQueue();
+  // Phones held upright: the queue covers the whole screen, above the player; it would hide it (and
+  // the bar, which the player replaces). Opening the player puts it on top. (Its Queue tab brings
+  // it back.) In landscape the queue stays, beside the player.
+  if (queueOpen && PHONE_LAYOUT.matches && !SIDE_BY_SIDE.matches) toggleQueue();
   npOpen = true;
   npShell();
   $('#np').hidden = false;
@@ -1496,6 +1507,7 @@ function openNowPlaying() {
   screenAwake.set(true);
   npKey = '';
   renderNowPlaying();
+  lyricsView.enter();
   viz.start();
   // Against OLED burn-in: every so often the backdrop glides to a slightly different spot
   // (a few percent; it has 15 % to spare on each side). Still in between, so it costs nothing.
@@ -1580,7 +1592,11 @@ function renderNowPlaying() {
       ratingButtons(c, { dislike: true }),
       el('button.icon-btn', { type: 'button', class: state.autoplay ? 'on' : '', title: 'Autoplay', onclick: () => cmd.autoplay(!state.autoplay) }, icon('infinity')),
       el('button.icon-btn.ly-toggle', { type: 'button', class: lyricsView.isOpen ? 'on' : '', title: 'Lyrics', onclick: () => lyricsView.toggle() }, icon('lyrics')),
-      el('button.icon-btn', { type: 'button', title: 'Queue', onclick: () => { closeNowPlaying(); toggleQueue(); } }, icon('queue')),
+      // Landscape: the queue opens beside the player; upright, the queue takes its place.
+      el('button.icon-btn', {
+        type: 'button', class: queueOpen ? 'on' : '', title: 'Queue',
+        onclick: () => { if (!SIDE_BY_SIDE.matches) closeNowPlaying(); toggleQueue(); },
+      }, icon('queue')),
       phoneControls.supported && el('button.icon-btn', {
         type: 'button', class: phoneControls.enabled ? 'on' : '',
         title: phoneControls.enabled ? 'Controls in this device’s notifications: on' : 'Controls in this device’s notifications: off',
@@ -1767,10 +1783,14 @@ function heldLetters(s, e, text) {
   return parts.map((p, i) => [s + (span * i) / parts.length, s + (span * (i + 1)) / parts.length, p]);
 }
 
-/** A held word as letter spans (`.lt`, timed), then whatever space followed it. */
+/**
+ * A held word: its letter spans (`.lt`, timed) in one unbreakable box (`.hw`), then whatever space
+ * followed it. Each letter is an inline-block (so it can crest), and a line may break between any
+ * two of those: without the box, a narrow line put one letter on each line.
+ */
 function heldWordNodes(letters, text) {
   const rest = String(text).slice(String(text).trimEnd().length);
-  return [...letters.map(([s, e, p]) => el('span.lt', { 'data-s': s, 'data-e': e }, p)), rest];
+  return [el('span.hw', letters.map(([s, e, p]) => el('span.lt', { 'data-s': s, 'data-e': e }, p))), rest];
 }
 
 /**
@@ -1789,7 +1809,6 @@ function heldTick(letterNodes, wordEnd, t) {
 }
 
 const lyricsView = (() => {
-  const OPEN_KEY = 'jt.lyricsOpen';
   const LEAD_MS = 200; // light a line a moment early: it reads as on time
   const asked = new Map(); // videoId -> Promise<lyrics | null>
   let shown = null; // { id, lyrics } (lyrics undefined while loading)
@@ -1824,7 +1843,21 @@ const lyricsView = (() => {
       if (shown?.id !== c.videoId) return;
       shown.lyrics = l;
       render();
+      choose();
     });
+  }
+
+  /**
+   * Lyrics or the cover, picked for the song: entering the full screen, and at each new song after
+   * that, the lyrics open where there are any (words to read, not an instrumental) and the cover
+   * shows where there aren't. Until the user opens or closes them by hand: then that holds until
+   * the full screen is next opened.
+   */
+  let auto = false;
+  function choose() {
+    const l = shown?.lyrics;
+    if (!auto || l === undefined) return; // still looking: decided when they come
+    toggle(!!l && !l.instrumental && l.lines.length > 0);
   }
 
   const synced = () => !!shown?.lyrics?.synced && shown.lyrics.lines.length > 0;
@@ -1910,7 +1943,7 @@ const lyricsView = (() => {
       const held = heldLetters(s, e, t);
       if (!held) return t;
       const nodes = heldWordNodes(held, t);
-      for (const n of nodes) if (n instanceof Node) coverHeld.push({ n, e });
+      for (const n of nodes[0].children) coverHeld.push({ n, e });
       return nodes;
     });
     return el('span.has-held', kids);
@@ -1979,7 +2012,6 @@ const lyricsView = (() => {
 
   function toggle(force) {
     open = force ?? !open;
-    localStorage.setItem(OPEN_KEY, open ? '1' : '0');
     $('#np').classList.toggle('lyrics-open', open);
     $('#np .ly-toggle')?.classList.toggle('on', open);
     if (open && synced()) { active = -2; tick(positionNow(), true); }
@@ -1996,12 +2028,17 @@ const lyricsView = (() => {
   return {
     load,
     tick,
-    toggle,
+    /** Opened or closed by hand (the Lyrics button, the cover line, Back): no more picking. */
+    toggle(force) { auto = false; toggle(force); },
     settingsChanged,
     get isOpen() { return open; },
     restore() {
       for (const t of ['wheel', 'touchstart', 'pointerdown']) np.lyrics.addEventListener(t, held, { passive: true });
-      if (localStorage.getItem(OPEN_KEY) === '1') toggle(true);
+    },
+    /** The full screen opens: lyrics if this song has them, else the cover (see choose). */
+    enter() {
+      auto = true;
+      choose();
     },
   };
 })();
@@ -2555,10 +2592,17 @@ window.addEventListener('keydown', (e) => {
 function toggleQueue() {
   queueOpen = !queueOpen;
   $('#queue').hidden = !queueOpen;
+  // In landscape the full-screen player makes room for the queue beside it (app.css).
+  document.body.classList.toggle('queue-open', queueOpen);
   lastQueueKey = '';
   lastNowKey = '';
   if (queueOpen) renderQueue();
   renderBar();
+  if (npOpen) {
+    npKey = ''; // its Queue button shows whether the queue is open
+    renderNowPlaying();
+    window.dispatchEvent(new Event('resize')); // the visualiser's canvas follows the player's new width
+  }
 }
 
 /** A song being dragged in the queue: redrawing the list under the finger would drop it. */
@@ -2937,7 +2981,8 @@ function visible(n) {
 function focusScope() {
   if (!$('#menu').hidden) return [$('#menu')];
   if (!$('#modal').hidden) return [$('#modal')];
-  if (npOpen) return [$('#np')];
+  // The queue beside the player (landscape): the remote reaches both.
+  if (npOpen) return queueOpen ? [$('#np'), $('#queue')] : [$('#np')];
   return [document.body];
 }
 
@@ -3188,6 +3233,8 @@ window.tvBack = () => {
   }
   const vol = $('#np .volume.open');
   if (npOpen && vol) { focusEl($('button', vol)); vol.classList.remove('open'); return true; }
+  // The queue beside the player (landscape): Back closes the queue first, back to the player.
+  if (npOpen && queueOpen) { toggleQueue(); focusEl($('#np .play-btn')); return true; }
   if (npOpen && lyricsView.isOpen) { lyricsView.toggle(false); return true; }
   if (npOpen) { closeNowPlaying(); focusEl($('#bar .txt')); return true; }
   if (queueOpen) { toggleQueue(); return true; }
@@ -4198,7 +4245,7 @@ renderWhere(null);
 // Phones: the queue and the full-screen player each cover the whole page. A tab-bar page puts
 // that page back on top; Queue shows the queue, also from the full-screen player.
 $('#tab-queue').addEventListener('click', () => {
-  if (!npOpen) return toggleQueue();
+  if (!npOpen || SIDE_BY_SIDE.matches) return toggleQueue();
   closeNowPlaying();
   if (!queueOpen) toggleQueue();
   renderBar();

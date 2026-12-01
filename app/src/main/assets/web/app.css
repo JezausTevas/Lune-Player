@@ -470,6 +470,8 @@ input[type=range]:hover::-webkit-slider-runnable-track { background: linear-grad
    lights letter by letter; each letter crests as it is reached and glows until just after the
    word ends (fading in quickly, out slowly). Lit by letters, so no sweep across the word. */
 #np .lt { display: inline-block; transition: text-shadow 1.2s ease-out; }
+/* A held word's letters stay together: a line breaks around the word, never inside it. */
+#np .hw { display: inline-block; white-space: nowrap; }
 #np .ly.on .w.held .lt.sung { color: var(--foreground); }
 #np .ly.on .w.held .lt.sung, #np .cover-lyric .lt.sung { animation: lyric-held .9s cubic-bezier(.3, .7, .4, 1) both; }
 #np .ly.on .w.held .lt.lit {
@@ -906,4 +908,13 @@ input[type=range]:hover::-webkit-slider-runnable-track { background: linear-grad
   .track .menu-btn, .card .menu-btn, .q-item .ops { opacity: 1; }
   /* Touch: songs are dragged by their handle, so no up/down buttons crowding the row. */
   .q-item .q-move { display: none; }
+}
+
+/* Landscape: the queue opens beside the full-screen player, which makes room for it on the left
+   (toggleQueue sets body.queue-open). A phone on its side gets a panel, not the whole screen.
+   (After the phone layout's rules, which make the queue full-width when upright.) */
+@media (orientation: landscape) {
+  :root { --queue-w: min(380px, 50vw); }
+  body.np-open.queue-open #np { right: var(--queue-w); }
+  body.np-open.queue-open #queue { border-left: 1px solid var(--border); box-shadow: none; }
 }
