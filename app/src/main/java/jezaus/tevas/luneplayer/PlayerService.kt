@@ -51,6 +51,8 @@ import androidx.media3.exoplayer.audio.AudioSink
 import androidx.media3.exoplayer.audio.DefaultAudioSink
 import jezaus.tevas.luneplayer.playback.AudioFx
 import jezaus.tevas.luneplayer.playback.EffectsChain
+import jezaus.tevas.luneplayer.playback.SessionPlayer
+import jezaus.tevas.luneplayer.playback.SponsorBlock
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaStyleNotificationHelper
@@ -101,6 +103,7 @@ class PlayerService : Service() {
     }
     private lateinit var player: ExoPlayer
     private lateinit var session: MediaSession
+    private lateinit var sessionPlayer: SessionPlayer
     private var server: WebServer? = null
     private var wifiLock: WifiManager.WifiLock? = null
 
@@ -199,7 +202,14 @@ class PlayerService : Service() {
         // "Exit" as a session command too: Android 13+ draws its media controls from the session,
         // not from this service's notification actions.
         val exitCommand = SessionCommand(CUSTOM_EXIT, Bundle.EMPTY)
-        session = MediaSession.Builder(this, player)
+        // Upmixed, the session takes the volume buttons for the upmix volume (see SessionPlayer).
+        sessionPlayer = SessionPlayer(
+            player,
+            upmixing = { audioFx.upmixing },
+            volume = { audioFx.upmixVolume },
+            setVolume = { controller.setVolume(it) },
+        )
+        session = MediaSession.Builder(this, sessionPlayer)
             .setSessionActivity(activityIntent())
             .setCallback(object : MediaSession.Callback {
                 override fun onConnect(session: MediaSession, controller: MediaSession.ControllerInfo): MediaSession.ConnectionResult =
@@ -235,7 +245,13 @@ class PlayerService : Service() {
         controller = PlaybackController(this, player, innerTube, resolver, scope)
         // Pages left open from an older install reload themselves (StateHub.build).
         controller.hub.build = runCatching { packageManager.getPackageInfo(packageName, 0).lastUpdateTime }.getOrDefault(0L)
-        controller.onChanged = { updateNotification() }
+        controller.onChanged = {
+            sessionPlayer.refresh()
+            updateNotification()
+        }
+        // Settings → Skipping: SponsorBlock's segments, skipped as the song plays.
+        controller.sponsorBlock = SponsorBlock(http)
+        controller.skipCategories = { settings.skipCategories() }
         controller.account = { auth.toJson().put("webLogin", WebLogin.toJson()) }
         controller.settings = { settings.toJson() }
         controller.audio = { audioFx.toJson().put("output", audioFx.outputInfo()) }
@@ -249,7 +265,12 @@ class PlayerService : Service() {
         audioFx.onPlaybackParams = { speed: Float, pitch: Float -> player.playbackParameters = PlaybackParameters(speed, pitch) }
         audioFx.onLayoutChanged = { controller.reconfigureAudio() }
         audioFx.onChanged = { controller.publish() }
-        settings.onChanged = { mainHandler.post { controller.publish() } }
+        settings.onChanged = {
+            mainHandler.post {
+                controller.skipSettingsChanged()
+                controller.publish()
+            }
+        }
         // Listen somewhere else: after a moment, so the request that changed it gets its answer.
         settings.onNetworkChanged = { mainHandler.postDelayed({ restartServer?.invoke() }, 500) }
         // Renamed in Settings: the other players see the new name (announced again under it).

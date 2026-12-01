@@ -1203,6 +1203,8 @@ function applyState(s) {
     npKey = '';
     transit.reset();
   }
+  // A segment was just skipped (SponsorBlock): said once, on every page that sees it happen.
+  if (s.skipped && !first && !restarted && s.skipped.at !== state.skipped?.at) toast(s.skipped.text);
   state = s;
   const late = transit.excess(s);
   pos.ms = s.positionMs + (s.playing && !s.buffering ? late : 0);
@@ -4218,6 +4220,15 @@ function pageSettings() {
         el('div.setting-desc', 'Presets like Slowed + reverb or Concert hall, and stereo upmixed to 5.1 or 7.1.')),
       el('a.btn', { href: '#/sound' }, icon('tune', 'sm'), 'Open')));
 
+  // SponsorBlock: segments its users marked, skipped as the song plays on the player device.
+  const skipping = section('Skipping',
+    switchRow('Skip non-music parts',
+      'Talking, skits and other parts of music videos that aren’t the song, as marked by SponsorBlock’s users.',
+      s.skipNonMusic !== false, (v) => saveTvSetting({ skipNonMusic: v })),
+    switchRow('Skip sponsored parts',
+      'Sponsor reads, self-promotion and “subscribe” reminders. SponsorBlock is asked in a private way: it never learns which video plays.',
+      s.skipSponsored !== false, (v) => saveTvSetting({ skipSponsored: v })));
+
   // (Phones have no sidebar, where "Other players" also is.) Only in the app: a browser already
   // is on one player's page, and opening another one is just its address.
   const players = IN_APP && section('Network',
@@ -4231,6 +4242,7 @@ function pageSettings() {
     el('h1.page-title', 'Settings'),
     section('Account', accountRow),
     sound,
+    skipping,
     players,
     tv,
     cecSection(),

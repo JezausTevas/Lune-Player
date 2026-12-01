@@ -86,14 +86,16 @@ class PlaybackController(
     var update: (() -> JSONObject)? = null
 
     /**
-     * While it upmixes, the volume is applied after the matrix (AudioFx.upmixVolume): the system's
-     * media volume doesn't reach a multichannel HDMI output, so the upmix volume follows it.
+     * While it upmixes, the volume is the app's own, applied after the matrix (AudioFx.upmixVolume):
+     * the system's media volume doesn't reach a multichannel output (see [setVolume]).
      */
     var audioFx: AudioFx? = null
-        set(value) {
-            field = value
-            followSystemVolume()
-        }
+
+    /** Where skip segments come from (null: nothing is skipped). */
+    var sponsorBlock: SponsorBlock? = null
+
+    /** The SponsorBlock categories to skip now (AppSettings), read at every check. */
+    var skipCategories: () -> Set<String> = { emptySet() }
 
     // The account's ratings (LIKE / DISLIKE / INDIFFERENT) of songs played or rated here, so the
     // current song's like button shows its real state. Asked once per song while signed in.
@@ -163,6 +165,7 @@ class PlaybackController(
     }
 
     fun release() {
+        main.removeCallbacks(skipper)
         main.removeCallbacks(saveSoon)
         saveNow()
         main.removeCallbacks(tick)
@@ -478,58 +481,108 @@ class PlaybackController(
 
     /**
      * 0..100. Drives the TV's music stream volume; falls back to the player's gain when fixed.
-     * Upmixed, the gain after the matrix instead: the system's volume rarely reaches multichannel
-     * HDMI output.
+     *
+     * Upmixed, always the app's own gain after the matrix (AudioFx.upmixVolume), never the system's:
+     * a multichannel stream goes to an output whose volume Android often holds at maximum (HDMI-ARC
+     * and S/PDIF are "fixed volume" devices on TV boxes), so a change there snaps straight back,
+     * and following it reset the upmix volume to 100 % after every change. The device's own volume
+     * buttons reach this through the media session (SessionPlayer) and MainActivity instead.
      */
     fun setVolume(percent: Int) {
         val p = percent.coerceIn(0, 100)
         val fx = audioFx
-        if (audioManager.isVolumeFixed) {
+        when {
+            fx != null && fx.upmixing -> fx.setUpmixVolume(p)
             // No system volume to follow (the buttons usually go to the TV over HDMI-CEC).
-            if (fx != null && fx.upmixing) fx.setUpmixVolume(p) else player.volume = p / 100f
-        } else {
-            // Upmixed too: the upmix volume follows it (publish → followSystemVolume).
-            val max = audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
-            audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, Math.round(p * max / 100f), 0)
+            audioManager.isVolumeFixed -> player.volume = p / 100f
+            else -> {
+                val max = audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
+                audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, Math.round(p * max / 100f), 0)
+            }
         }
         publish()
     }
 
     fun volumePercent(): Int {
-        if (audioManager.isVolumeFixed) {
-            return audioFx?.takeIf { it.upmixing }?.upmixVolume ?: Math.round(player.volume * 100)
-        }
-        return systemVolumePercent()
-    }
-
-    private fun systemVolumePercent(): Int {
+        audioFx?.takeIf { it.upmixing }?.let { return it.upmixVolume }
+        if (audioManager.isVolumeFixed) return Math.round(player.volume * 100)
         val max = audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
         return Math.round(audioManager.getStreamVolume(AudioManager.STREAM_MUSIC) * 100f / max)
     }
 
-    /**
-     * Upmixed, the system's media volume (however it was changed: the TV remote, the device's own
-     * buttons, its volume panel, the web UI) becomes the upmix volume, which VolumeProcessor
-     * applies to the multichannel output that the system's volume doesn't reach.
-     */
-    private fun followSystemVolume() {
-        val fx = audioFx ?: return
-        if (!fx.upmixing || audioManager.isVolumeFixed) return
-        val p = systemVolumePercent()
-        if (p != fx.upmixVolume) {
-            // (In the log: whether the system's volume moves at all while the upmix plays.)
-            Log.i(TAG, "upmix volume follows the system's: ${fx.upmixVolume} → $p %")
-            fx.setUpmixVolume(p)
-        }
-    }
-
-    /** The system's media volume changed: followed at once, not at the next tick. */
+    /** The system's media volume changed: shown at once, not at the next tick. */
     private val volumeReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
             if (intent.getIntExtra(EXTRA_VOLUME_STREAM_TYPE, AudioManager.STREAM_MUSIC) != AudioManager.STREAM_MUSIC) return
-            followSystemVolume()
             if (volumePercent() != lastVolume) publish()
         }
+    }
+
+    // --- SponsorBlock -------------------------------------------------------------------------
+
+    private var segments: List<SponsorBlock.Segment> = emptyList()
+    private var segmentsFor: String? = null
+
+    /** The last skip, for the web UI's note: what was skipped and when. */
+    private var skipped: JSONObject? = null
+
+    /** Looks for segments to skip while they're known for the current song. */
+    private val skipper = object : Runnable {
+        override fun run() {
+            skipIfInSegment()
+            if (segments.isNotEmpty()) main.postDelayed(this, SKIP_CHECK_MS)
+        }
+    }
+
+    /** Settings → Skipping changed: asked again for the current song (or no longer at all). */
+    fun skipSettingsChanged() {
+        segmentsFor = null
+        loadSegments()
+    }
+
+    /** The current song's segments, fetched once per song (nothing is asked when skipping is off). */
+    private fun loadSegments() {
+        val id = player.currentMediaItem?.mediaId
+        if (id == segmentsFor) return
+        segmentsFor = id
+        segments = emptyList()
+        main.removeCallbacks(skipper)
+        val sb = sponsorBlock ?: return
+        if (id == null || skipCategories().isEmpty()) return
+        scope.launch {
+            val found = runCatching { withContext(Dispatchers.IO) { sb.segments(id) } }
+                .onFailure { Log.w(TAG, "no SponsorBlock segments for $id: $it") }
+                .getOrDefault(emptyList())
+            if (segmentsFor != id || found.isEmpty()) return@launch
+            segments = found
+            main.removeCallbacks(skipper)
+            main.post(skipper)
+        }
+    }
+
+    /**
+     * Playing inside a segment to skip: on to its end (or the next song, when it runs to the end).
+     * Segments marked on a video of another length (a different cut of the song) are left alone.
+     */
+    private fun skipIfInSegment() {
+        if (!player.isPlaying || player.currentMediaItem?.mediaId != segmentsFor) return
+        val categories = skipCategories()
+        val pos = player.currentPosition
+        val dur = player.duration
+        val seg = segments.firstOrNull { s ->
+            s.category in categories && pos >= s.startMs && pos < s.endMs - SKIP_MIN_LEFT_MS &&
+                (dur == C.TIME_UNSET || s.videoDurationMs <= 0 || kotlin.math.abs(s.videoDurationMs - dur) <= DURATION_SLACK_MS)
+        } ?: return
+        Log.i(TAG, "skipping ${seg.category} ${seg.startMs / 1000}–${seg.endMs / 1000} s of $segmentsFor")
+        if (dur != C.TIME_UNSET && seg.endMs >= dur - SKIP_MIN_LEFT_MS) {
+            if (player.hasNextMediaItem()) player.seekToNextMediaItem() else player.seekTo(dur)
+        } else {
+            player.seekTo(seg.endMs)
+        }
+        skipped = JSONObject()
+            .put("text", "Skipped ${SponsorBlock.describe(seg.category)} (${(seg.endMs - seg.startMs + 500) / 1000} s)")
+            .put("at", System.currentTimeMillis())
+        publish()
     }
 
     // --- autoplay / radio ---------------------------------------------------------------------
@@ -618,7 +671,15 @@ class PlaybackController(
             )
         ) publish()
         if (events.contains(Player.EVENT_PLAYBACK_PARAMETERS_CHANGED)) Spectrum.speed = player.playbackParameters.speed
-        if (events.containsAny(Player.EVENT_MEDIA_ITEM_TRANSITION, Player.EVENT_TIMELINE_CHANGED)) maybeExtend()
+        if (events.containsAny(Player.EVENT_MEDIA_ITEM_TRANSITION, Player.EVENT_TIMELINE_CHANGED)) {
+            maybeExtend()
+            loadSegments()
+        }
+        // A song whose segments are known starts playing again: the checks go on.
+        if (events.contains(Player.EVENT_IS_PLAYING_CHANGED) && player.isPlaying && segments.isNotEmpty()) {
+            main.removeCallbacks(skipper)
+            main.post(skipper)
+        }
     }
 
     override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
@@ -696,7 +757,6 @@ class PlaybackController(
     fun currentSong(): SongItem? = player.currentMediaItem?.let(::songOf)
 
     fun publish() {
-        followSystemVolume()
         // Remember the queue shortly after any change (several changes in a row save once).
         main.removeCallbacks(saveSoon)
         main.postDelayed(saveSoon, 1500)
@@ -719,6 +779,7 @@ class PlaybackController(
         state.put("speed", player.playbackParameters.speed.toDouble())
         audio?.invoke()?.let { state.put("audio", it) }
         lastError?.let { state.put("error", it) }
+        skipped?.let { state.put("skipped", it) }
         account?.invoke()?.let { state.put("account", it) }
         settings?.invoke()?.let { state.put("settings", it) }
         update?.invoke()?.let { state.put("update", it) }
@@ -748,6 +809,11 @@ class PlaybackController(
         private const val VOLUME_CHANGED_ACTION = "android.media.VOLUME_CHANGED_ACTION"
         private const val EXTRA_VOLUME_STREAM_TYPE = "android.media.EXTRA_VOLUME_STREAM_TYPE"
         private const val EXTRA_SONG = "lune.song"
+        private const val SKIP_CHECK_MS = 200L
+        /** Not worth a seek: less than this left of a segment (or of the song after it). */
+        private const val SKIP_MIN_LEFT_MS = 1000L
+        /** How far a segment's video may differ in length from what plays and still apply. */
+        private const val DURATION_SLACK_MS = 3000L
 
         private const val KEY_QUEUE = "queue"
         private const val KEY_INDEX = "index"

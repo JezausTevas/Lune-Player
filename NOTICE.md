@@ -47,6 +47,13 @@ Lyrics are fetched on the TV from (provider order and parsing ported from Limusi
 - **YouTube Music** — line-synced and plain lyrics.
 - **LRCLIB** (https://lrclib.net) — synced and plain LRC.
 
+## Skip segments
+
+- **SponsorBlock** by Ajay Ramachandran and contributors — https://sponsor.ajay.app/. The
+  segments skipped (non-music parts, sponsors, self-promotion, interaction reminders) come from
+  its database, made by its users and licensed under CC BY-NC-SA 4.0. Asked with the private,
+  hash-prefix lookup.
+
 ## Libraries
 
 - NewPipeExtractor (GPL-3.0) — https://github.com/TeamNewPipe/NewPipeExtractor — last-ditch
