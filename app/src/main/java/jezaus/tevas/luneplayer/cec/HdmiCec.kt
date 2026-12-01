@@ -39,8 +39,15 @@ class HdmiCec(context: Context) {
     private val lock = Any()
     private var adb: Dadb? = null
 
-    /** dadb's keys need java.util.Base64 (Android 8); HDMI-CEC services are newer still. */
-    val supported: Boolean get() = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
+    /**
+     * The device has HDMI-CEC at all: Android runs its HDMI-CEC service only where the device
+     * declares the feature (TVs and set-top boxes; not phones or tablets). And dadb's keys need
+     * java.util.Base64 (Android 8).
+     */
+    val supported: Boolean by lazy {
+        Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+            app.packageManager.hasSystemFeature(FEATURE_HDMI_CEC)
+    }
 
     /** How commands reach the shell: [METHOD_ADB] or [METHOD_ROOT], null until set up. */
     val method: String?
@@ -56,7 +63,7 @@ class HdmiCec(context: Context) {
      * up to a minute for an answer. Then the state, as [status].
      */
     fun setUp(how: String = METHOD_ADB): JSONObject = synchronized(lock) {
-        check(supported) { "Needs Android 8 or later" }
+        check(supported) { "This device has no HDMI-CEC (or runs Android older than 8)" }
         require(how == METHOD_ADB || how == METHOD_ROOT) { "method must be adb or root" }
         close()
         if (how == METHOD_ROOT) {
@@ -261,6 +268,8 @@ class HdmiCec(context: Context) {
         private const val PREFS = "cec"
         private const val KEY_SET_UP = "set_up"
         private const val KEY_METHOD = "method"
+        /** PackageManager.FEATURE_HDMI_CEC, a system-API constant. */
+        private const val FEATURE_HDMI_CEC = "android.hardware.hdmi.cec"
         /** Through the device's own ADB (debugging on). */
         const val METHOD_ADB = "adb"
         /** Through `su`, on a rooted device. */

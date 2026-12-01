@@ -59,6 +59,7 @@ const ICONS = {
   power: 'M13 3h-2v10h2V3zm4.83 2.17l-1.42 1.42A6.92 6.92 0 0 1 19 12c0 3.87-3.13 7-7 7A6.995 6.995 0 0 1 7.58 6.58L6.17 5.17A8.932 8.932 0 0 0 3 12a9 9 0 0 0 18 0c0-2.74-1.23-5.18-3.17-6.83z',
   tv: 'M21 3H3c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h5v2h8v-2h5c1.1 0 1.99-.9 1.99-2L23 5c0-1.1-.9-2-2-2zm0 14H3V5h18v12z',
   volumeDown: 'M18.5 12c0-1.77-1.02-3.29-2.5-4.03v8.05c1.48-.73 2.5-2.25 2.5-4.02zM5 9v6h4l5 5V4L9 9H5z',
+  drag: 'M20 9H4v2h16V9zM4 15h16v-2H4v2z',
   qr: 'M3 11h8V3H3v8zm2-6h4v4H5V5zM3 21h8v-8H3v8zm2-6h4v4H5v-4zM13 3v8h8V3h-8zm6 6h-4V5h4v4zM13 13h2v2h-2zM15 15h2v2h-2zM13 17h2v2h-2zM17 17h2v2h-2zM19 19h2v2h-2zM15 19h2v2h-2zM17 13h2v2h-2zM19 15h2v2h-2z',
 };
 
@@ -235,6 +236,15 @@ const IN_APP = /[?&](tv|app)=/.test(location.search);
 const PLAYER = SERVED_HERE ? 'this device' : 'the player device';
 const PLAYER_S = SERVED_HERE ? 'this device’s' : 'the player device’s';
 const cap = (s) => s.charAt(0).toUpperCase() + s.slice(1);
+
+/**
+ * The sidebar's "Playing on …": the player's name (Settings → Name, else the device's own, like
+ * "TVZone TX12"), as soon as its settings are known; until then, what it is to this page.
+ */
+function renderWhere(settings) {
+  const name = (settings?.deviceName || settings?.deviceNameDefault || '').trim();
+  $('#where').textContent = `Playing on ${name || PLAYER}`;
+}
 
 const cmd = {
   playSongs: (songs, index = 0, opts = {}) =>
@@ -770,6 +780,8 @@ async function route() {
 }
 
 let lastHash = location.hash;
+/** The phone layout (app.css): tab bar at the bottom, the queue full-screen. */
+const PHONE_LAYOUT = matchMedia('(max-width: 760px)');
 /** Per page: which item had the remote's focus, so Back returns to it. */
 const focusMemory = new Map();
 // Recorded as focus moves (by the time the hash changes, focus may already have left the item).
@@ -779,6 +791,8 @@ document.addEventListener('focusin', (e) => {
   if (i >= 0) focusMemory.set(location.hash || '#/', i);
 });
 window.addEventListener('hashchange', () => {
+  // A link followed from the queue (an artist, an album): on a phone the queue covers the page.
+  if (queueOpen && PHONE_LAYOUT.matches) toggleQueue();
   scrollMemory.set(lastHash, $('#main').scrollTop);
   lastHash = location.hash;
   route();
@@ -1193,6 +1207,7 @@ function applyState(s) {
   if (queueOpen) renderQueue();
   renderAccount(s.account || { status: 'signedOut' });
   renderUpdate(s.update);
+  renderWhere(s.settings);
   // Opened (or reloaded) straight on a page drawn from the state: it was drawn before the first
   // state came, with defaults in place of the TV's settings. Draw it again, now with them.
   if (first && /^#\/(settings|sound)$/.test(location.hash)) route();
@@ -2347,10 +2362,68 @@ function toggleQueue() {
   renderBar();
 }
 
+/** A song being dragged in the queue: redrawing the list under the finger would drop it. */
+let queueDragging = false;
+
+/**
+ * Dragging an upcoming song by its handle to another place in the queue, by touch or mouse. The row
+ * follows the pointer; the row it is over is marked where it will land; the list scrolls when the
+ * pointer nears its top or bottom. Let go: the song moves to that row's place (queue/move).
+ */
+function dragQueueItem(e, row, from) {
+  if (e.button > 0) return;
+  e.preventDefault();
+  e.stopPropagation();
+  const handle = e.currentTarget;
+  const body = row.closest('.q-body');
+  const rows = $$('.q-item.movable', body);
+  const startY = e.clientY;
+  const startScroll = body.scrollTop;
+  let y = e.clientY;
+  let target = null;
+  queueDragging = true;
+  row.classList.add('dragging');
+  handle.setPointerCapture(e.pointerId);
+  const mark = () => {
+    row.style.transform = `translateY(${y - startY + body.scrollTop - startScroll}px)`;
+    target = null;
+    for (const r of rows) {
+      r.classList.remove('drop-before', 'drop-after');
+      if (r === row || target) continue;
+      const b = r.getBoundingClientRect();
+      if (y >= b.top && y < b.bottom) target = r;
+    }
+    if (target) target.classList.add(+target.dataset.index > from ? 'drop-after' : 'drop-before');
+  };
+  const scroller = setInterval(() => {
+    const b = body.getBoundingClientRect();
+    const v = y < b.top + 48 ? -10 : y > b.bottom - 48 ? 10 : 0;
+    if (v) { body.scrollTop += v; mark(); }
+  }, 16);
+  const move = (ev) => { y = ev.clientY; mark(); };
+  const end = (ev) => {
+    clearInterval(scroller);
+    handle.removeEventListener('pointermove', move);
+    handle.removeEventListener('pointerup', end);
+    handle.removeEventListener('pointercancel', end);
+    const to = ev.type === 'pointerup' && target ? +target.dataset.index : null;
+    row.classList.remove('dragging');
+    row.style.transform = '';
+    for (const r of rows) r.classList.remove('drop-before', 'drop-after');
+    queueDragging = false;
+    lastQueueKey = '';
+    if (to != null && to !== from) cmd.move(from, to).catch(() => renderQueue());
+    else renderQueue();
+  };
+  handle.addEventListener('pointermove', move);
+  handle.addEventListener('pointerup', end);
+  handle.addEventListener('pointercancel', end);
+}
+
 function renderQueue() {
   const box = $('#queue');
   const s = state;
-  if (!s) return;
+  if (!s || queueDragging) return;
   const key = JSON.stringify([s.version]);
   if (key === lastQueueKey) return;
   lastQueueKey = key;
@@ -2363,8 +2436,23 @@ function renderQueue() {
   const auto = upcoming.filter((it) => it.autoplay);
   const canMove = !s.shuffle;
 
-  const item = (it, kind) => el('div.q-item', {
-    class: kind,
+  const item = (it, kind) => {
+    // Upcoming songs, in play order (not while shuffling): draggable by their handle.
+    const movable = canMove && kind === '';
+    const row = itemRow(it, kind, movable);
+    if (movable && !TV) {
+      row.append(el('button.icon-btn.sm.q-drag', {
+        type: 'button', title: 'Drag to move', 'aria-label': `Move ${it.title}`,
+        onpointerdown: (e) => dragQueueItem(e, row, it.index),
+        onclick: (e) => e.stopPropagation(),
+        oncontextmenu: (e) => e.preventDefault(),
+      }, icon('drag', 'sm')));
+    }
+    return row;
+  };
+  const itemRow = (it, kind, movable) => el('div.q-item', {
+    class: kind + (movable ? ' movable' : ''),
+    dataset: { index: it.index },
     tabindex: 0,
     onclick: () => cmd.jump(it.index),
     oncontextmenu: (e) => {
@@ -2379,8 +2467,8 @@ function renderQueue() {
   img(it.thumbnail, 40),
   el('div.txt', el('div.t.ellipsis', it.title), el('div.a.ellipsis', it.artists)),
   kind !== 'current' && el('div.ops',
-    canMove && it.index > 0 && kind !== 'past' && el('button.icon-btn.sm', { type: 'button', title: 'Move up', onclick: (e) => { e.stopPropagation(); cmd.move(it.index, it.index - 1); } }, icon('up', 'sm')),
-    canMove && kind !== 'past' && el('button.icon-btn.sm', { type: 'button', title: 'Move down', onclick: (e) => { e.stopPropagation(); cmd.move(it.index, Math.min(it.index + 1, (s.queue.length || 1) - 1)); } }, icon('down', 'sm')),
+    canMove && it.index > 0 && kind !== 'past' && el('button.icon-btn.sm.q-move', { type: 'button', title: 'Move up', onclick: (e) => { e.stopPropagation(); cmd.move(it.index, it.index - 1); } }, icon('up', 'sm')),
+    canMove && kind !== 'past' && el('button.icon-btn.sm.q-move', { type: 'button', title: 'Move down', onclick: (e) => { e.stopPropagation(); cmd.move(it.index, Math.min(it.index + 1, (s.queue.length || 1) - 1)); } }, icon('down', 'sm')),
     el('button.icon-btn.sm', { type: 'button', title: 'Remove', onclick: (e) => { e.stopPropagation(); cmd.remove(it.index); } }, icon('close', 'sm'))));
 
   const autoSwitch = el('span.switch', { class: s.autoplay ? 'on' : '', role: 'switch', 'aria-checked': !!s.autoplay, onclick: () => cmd.autoplay(!s.autoplay) }, 'Autoplay', el('span.knob'));
@@ -3817,6 +3905,19 @@ function pageSettings() {
   // Only where the server runs (its own screen, on 127.0.0.1): other devices could only ever
   // switch it off, which cuts them off.
   const servedHere = SERVED_HERE;
+  // The app on a phone or tablet: the player is this very screen, and not a TV. The TV screen's
+  // own settings (its effects, burn-in, measuring) have nothing to apply to; this screen's
+  // effects are shown once, with the player's settings.
+  const phoneApp = SERVED_HERE && !TV;
+  const localEffects = (title) => effectsSettings(title, {
+    mode: () => localStorage.getItem(FX_MODE_KEY) || 'auto',
+    fx: () => readJson(FX_CUSTOM_KEY),
+    save: (mode, fx) => {
+      localStorage.setItem(FX_MODE_KEY, mode);
+      if (fx) localStorage.setItem(FX_CUSTOM_KEY, JSON.stringify(fx));
+      viz.refresh();
+    },
+  });
   const tv = section(cap(PLAYER),
     deviceNameRow(s),
     servedHere && switchRow('Allow control from other devices',
@@ -3828,34 +3929,27 @@ function pageSettings() {
       }),
     switchRow('Start when the device turns on', `Phones can control music right after ${PLAYER} starts up, without opening the app first.`,
       s.autostart, (v) => saveTvSetting({ autostart: v })),
-    effectsSettings(SERVED_HERE ? 'Full-screen effects' : 'Full-screen effects on the player device', {
+    phoneApp ? localEffects('Full-screen effects') : effectsSettings(SERVED_HERE ? 'Full-screen effects' : 'Full-screen effects on the player device', {
       mode: () => s.tvEffects || 'auto',
       fx: () => s.tvFx || {},
       save: (mode, fx) => saveTvSetting(fx ? { tvEffects: mode, tvFx: fx } : { tvEffects: mode }),
     }),
-    switchRow('Move the background against burn-in', 'Every so often the full-screen background shifts a little, so nothing stays put on an OLED screen.',
+    !phoneApp && switchRow('Move the background against burn-in', 'Every so often the full-screen background shifts a little, so nothing stays put on an OLED screen.',
       s.tvBurnIn !== false, (v) => saveTvSetting({ tvBurnIn: v })),
     lyricsTimingRow(s.lyricsOffset ?? LYRICS_OFFSET_DEFAULT),
-    el('div.setting',
+    !phoneApp && el('div.setting',
       el('div.setting-text',
         el('div.setting-title', `Measure ${PLAYER} again`),
         el('div.setting-desc', viz.levelText(true))),
       el('button.btn', { type: 'button', onclick: () => { saveTvSetting({ fxReset: true }); toast(`${cap(PLAYER)} will measure again next time the full screen opens`); } }, 'Measure again')));
 
-  // (The app on a phone is the player and this screen at once: its sections need two names.)
-  const device = !TV && section(SERVED_HERE ? 'This screen' : 'This device',
-    effectsSettings('Full-screen effects here', {
-      mode: () => localStorage.getItem(FX_MODE_KEY) || 'auto',
-      fx: () => readJson(FX_CUSTOM_KEY),
-      save: (mode, fx) => {
-        localStorage.setItem(FX_MODE_KEY, mode);
-        if (fx) localStorage.setItem(FX_CUSTOM_KEY, JSON.stringify(fx));
-        viz.refresh();
-      },
-    }),
-    phoneControls.supported && switchRow('Media controls in notifications',
-      'Play, pause and skip from this device’s notification shade and lock screen. Plays an inaudible sound to qualify, which pauses other music apps here.',
-      phoneControls.enabled, (v) => phoneControls.setEnabled(v)));
+  const mediaControls = phoneControls.supported && switchRow('Media controls in notifications',
+    'Play, pause and skip from this device’s notification shade and lock screen. Plays an inaudible sound to qualify, which pauses other music apps here.',
+    phoneControls.enabled, (v) => phoneControls.setEnabled(v));
+  // A browser controlling a player elsewhere: its own screen's settings.
+  const device = !TV && (phoneApp
+    ? mediaControls && section('This screen', mediaControls)
+    : section('This device', localEffects('Full-screen effects here'), mediaControls));
 
   const sound = section('Sound',
     el('div.setting',
@@ -3887,8 +3981,21 @@ function pageSettings() {
 /* ================================================================ boot */
 
 for (const n of $$('[data-icon]')) n.replaceWith(icon(n.dataset.icon));
-if (SERVED_HERE) $('#where').textContent = 'Playing on this device';
-$('#tab-queue').addEventListener('click', toggleQueue);
+renderWhere(null);
+// Phones: the queue and the full-screen player each cover the whole page. A tab-bar page puts
+// that page back on top; Queue shows the queue, also from the full-screen player.
+$('#tab-queue').addEventListener('click', () => {
+  if (!npOpen) return toggleQueue();
+  closeNowPlaying();
+  if (!queueOpen) toggleQueue();
+  renderBar();
+});
+for (const a of $$('#tabbar a')) {
+  a.addEventListener('click', () => {
+    closeNowPlaying();
+    if (queueOpen) toggleQueue();
+  });
+}
 
 // Limusic-style shortcuts: Space play/pause, N/P next/previous, Q queue, / or Ctrl+K search.
 document.addEventListener('keydown', (e) => {

@@ -368,6 +368,12 @@ input[type=range]:hover::-webkit-slider-runnable-track { background: linear-grad
 .q-item.current { background: color-mix(in oklch, var(--primary) 22%, transparent); }
 .q-item.current .t { color: var(--primary-bright); }
 .q-item.past { opacity: .55; }
+/* Dragging an upcoming song: by its handle (the browser mustn't take the touch for a scroll). */
+.q-drag { touch-action: none; cursor: grab; color: var(--muted-foreground); flex: none; }
+.q-item.dragging { position: relative; z-index: 2; background: var(--muted); box-shadow: 0 10px 28px rgb(0 0 0 / .45); opacity: .95; }
+.q-item.dragging .q-drag { cursor: grabbing; }
+.q-item.drop-before { box-shadow: inset 0 2px 0 var(--primary-bright); }
+.q-item.drop-after { box-shadow: inset 0 -2px 0 var(--primary-bright); }
 .q-empty { padding: 40px 20px; text-align: center; color: var(--muted-foreground); }
 .switch { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--muted-foreground); cursor: pointer; text-transform: none; letter-spacing: 0; font-weight: 600; }
 .switch .knob { width: 30px; height: 18px; border-radius: 999px; background: var(--muted); position: relative; transition: background .15s; }
@@ -849,8 +855,21 @@ input[type=range]:hover::-webkit-slider-runnable-track { background: linear-grad
   #np .ly { font-size: 22px; }
   #np .volume input { width: 150px; }
   .shelf-head h2 { font-size: 18px; }
+  /* Settings: a slider, a text field or a row of buttons goes under its text, full width, instead
+     of squeezing the text into a thin, tall column beside it. Switches stay at the side. */
+  .setting { flex-wrap: wrap; gap: 12px 16px; padding: 14px 16px; }
+  .setting-text { flex: 1 1 200px; }
+  .setting-slider, .sound .setting-slider, .setting-inline { flex: 1 1 100%; min-width: 0; }
+  .setting-choices { justify-content: flex-start; }
+  .setting-value, .sound .setting-value { width: auto; min-width: 64px; }
+  /* The equalizer's bands: short labels, so label and slider share the line. */
+  .eq-bands .setting { flex-wrap: nowrap; }
+  .eq-bands .setting-text { flex: 0 0 52px; }
+  .sound .eq-bands .setting-slider { flex: 1 1 0; }
 }
 
 @media (hover: none) {
   .track .menu-btn, .card .menu-btn, .q-item .ops { opacity: 1; }
+  /* Touch: songs are dragged by their handle, so no up/down buttons crowding the row. */
+  .q-item .q-move { display: none; }
 }
