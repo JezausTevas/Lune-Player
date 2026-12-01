@@ -375,21 +375,42 @@ class PlayerService : Service() {
 
     override fun onBind(intent: Intent?): IBinder? = null
 
+    /** The notification's ✕ was pressed: nothing may post a notification again (updateNotification). */
+    private var exiting = false
+
     /**
-     * The notification's ✕: pause (which saves where we are, for the next start), close the app's
-     * screen, then stop being a foreground service and stop. onDestroy shuts the server down and
-     * releases the player; opening the app again starts everything afresh.
+     * The notification's ✕: everything goes. Pause (which saves where we are, for the next start),
+     * close the app's screen, take the notifications down and stop. onDestroy shuts the server down,
+     * releases the player and the media session, and then ends the process; opening the app again
+     * starts everything afresh.
+     *
+     * The pause's player events arrive a moment later and used to post the notification again (as a
+     * plain one, the service no longer in the foreground): nothing listens for them now.
      */
     private fun exitApp() {
         Log.i(TAG, "exit from the notification")
-        if (::controller.isInitialized) controller.pause()
+        exiting = true
+        exitedByUser = true
+        if (::controller.isInitialized) {
+            controller.onChanged = null
+            controller.pause()
+        }
+        remote?.onChanged = null
         MainActivity.closeIfOpen()
         ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
+        cancelNotifications()
         stopSelf()
+    }
+
+    private fun cancelNotifications() {
+        val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        nm.cancel(NOTIFICATION_ID)
+        nm.cancel(REMOTE_NOTIFICATION_ID)
     }
 
     override fun onDestroy() {
         instance = null
+        exiting = true // nothing may post a notification for a service that is gone
         mainHandler.removeCallbacks(updateCheck)
         remote?.stop()
         discovery.stop()
@@ -399,8 +420,15 @@ class PlayerService : Service() {
         player.release()
         wifiLock?.release()
         scope.cancel()
+        cancelNotifications()
         super.onDestroy()
+        // ✕: the app ends, not just its service. Pending settings writes are already flushed (Android
+        // waits for them when a service stops); a moment for the closing screen to finish first.
+        if (exitedByUser) mainHandler.postDelayed({ android.os.Process.killProcess(android.os.Process.myPid()) }, 300)
     }
+
+    /** Set by exitApp (the ✕), unlike a stop by the system: only then does the whole app end. */
+    private var exitedByUser = false
 
     // --- notification -------------------------------------------------------------------------
 
@@ -505,6 +533,7 @@ class PlayerService : Service() {
      * otherwise the service's notification itself shows it (one notification, not an idle one beside).
      */
     private fun updateNotification() {
+        if (exiting) return
         // POST_NOTIFICATIONS denied: the service stays foreground, the shade just stays empty.
         if (Build.VERSION.SDK_INT >= 33 &&
             ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED

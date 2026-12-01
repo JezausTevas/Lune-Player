@@ -1740,6 +1740,54 @@ function offsetText(ms) {
   return `${(Math.abs(ms) / 1000).toFixed(1)} s ${ms > 0 ? 'earlier' : 'later'}`;
 }
 
+/*
+ * Held notes, as in Limusic (ui/src/lib/lyricmotion.ts `letters`, `glowing`; layout.css
+ * `lyric-held`, `lyric-halo`): a word sung for a second or more is split into its letters, each
+ * with an equal share of the word's time. As the singer reaches a letter it crests (lifts and grows
+ * a little, then settles) and glows; the glow stays until just after the word ends, then fades.
+ * Only for 2–12 letters of a script whose letters stand apart (Latin, Greek, Cyrillic); others
+ * light whole.
+ */
+const HELD_MS = 1000;
+const HELD_MAX_LETTERS = 12;
+const HELD_GLOW_AFTER_MS = 150;
+// Built at run time: an engine without Unicode property escapes would reject the whole script.
+const HELD_SEPARABLE = (() => {
+  try { return new RegExp('^[\\p{Script=Latin}\\p{Script=Greek}\\p{Script=Cyrillic}\\p{M}\\p{N}\\p{P}]+$', 'u'); } catch { return null; }
+})();
+const graphemes = typeof Intl !== 'undefined' && Intl.Segmenter ? new Intl.Segmenter(undefined, { granularity: 'grapheme' }) : null;
+
+/** A held word's letters, `[start, end, text]` each; null for a word that lights whole. */
+function heldLetters(s, e, text) {
+  const t = String(text).trimEnd();
+  const span = e - s;
+  if (!HELD_SEPARABLE || !(span >= HELD_MS) || !HELD_SEPARABLE.test(t)) return null;
+  const parts = graphemes ? Array.from(graphemes.segment(t), (x) => x.segment) : Array.from(t);
+  if (parts.length < 2 || parts.length > HELD_MAX_LETTERS) return null;
+  return parts.map((p, i) => [s + (span * i) / parts.length, s + (span * (i + 1)) / parts.length, p]);
+}
+
+/** A held word as letter spans (`.lt`, timed), then whatever space followed it. */
+function heldWordNodes(letters, text) {
+  const rest = String(text).slice(String(text).trimEnd().length);
+  return [...letters.map(([s, e, p]) => el('span.lt', { 'data-s': s, 'data-e': e }, p)), rest];
+}
+
+/**
+ * Crest and glow a held word's letters at [t] ms: `sung` from the letter's start (which runs the
+ * crest once), `lit` (the glow) from then until just after the word ends. Touches a letter only
+ * when its state changes.
+ */
+function heldTick(letterNodes, wordEnd, t) {
+  for (const n of letterNodes) {
+    const s = +n.dataset.s;
+    const sung = t >= s;
+    const lit = sung && t < wordEnd + HELD_GLOW_AFTER_MS;
+    if (sung !== n.classList.contains('sung')) n.classList.toggle('sung', sung);
+    if (lit !== n.classList.contains('lit')) n.classList.toggle('lit', lit);
+  }
+}
+
 const lyricsView = (() => {
   const OPEN_KEY = 'jt.lyricsOpen';
   const LEAD_MS = 200; // light a line a moment early: it reads as on time
@@ -1794,7 +1842,12 @@ const lyricsView = (() => {
       nodes = l.lines.map((ln) => {
         // Word-timed lines are built of their words (`w`: [start, end, text, bg?]), so each can light.
         const words = l.synced && ln.w?.length
-          ? ln.w.map(([s, e, text, bg]) => el('span.w', { class: bg ? 'bg' : '', 'data-s': s, 'data-e': e }, text))
+          ? ln.w.map(([s, e, text, bg]) => {
+            const held = heldLetters(s, e, text);
+            return held
+              ? el('span.w.held', { class: bg ? 'bg' : '', 'data-s': s, 'data-e': e }, heldWordNodes(held, text))
+              : el('span.w', { class: bg ? 'bg' : '', 'data-s': s, 'data-e': e }, text);
+          })
           : null;
         wordNodes.push(words);
         return el('p.ly', {
@@ -1832,24 +1885,58 @@ const lyricsView = (() => {
     const gap = ln?.e != null && ms > ln.e + 800;
     if (gap !== inGap) {
       inGap = gap;
-      const text = !gap && ln ? (ln.text || '').trim() : '';
-      np.lyricLine.replaceChildren(el('span', text && text !== '♪' ? text : '♪'));
+      np.lyricLine.replaceChildren(gap ? el('span', '♪') : coverLine(i));
     }
     sweep(ms);
+    coverSweep(ms);
+  }
+
+  // The cover line's held letters, each with its word's end (for the glow); [] when none.
+  let coverHeld = [];
+
+  /**
+   * The line under the cover: its text, or a note when there is none. Word-timed lines keep their
+   * words, so held notes can crest and glow there too (lead vocals only, as in Limusic).
+   */
+  function coverLine(i) {
+    coverHeld = [];
+    const ln = i >= 0 ? shown.lyrics.lines[i] : null;
+    const text = ln ? (ln.text || '').trim() : '';
+    if (!text || text === '♪') return el('span', '♪');
+    const words = (ln.w || []).filter((w) => !w[3]);
+    // Short enough for two lines: the line isn't clipped then, so the glow and crest aren't cut off.
+    if (text.length > 80 || !words.length || !words.some(([s, e, t]) => heldLetters(s, e, t))) return el('span', text);
+    const kids = words.map(([s, e, t]) => {
+      const held = heldLetters(s, e, t);
+      if (!held) return t;
+      const nodes = heldWordNodes(held, t);
+      for (const n of nodes) if (n instanceof Node) coverHeld.push({ n, e });
+      return nodes;
+    });
+    return el('span.has-held', kids);
+  }
+
+  function coverSweep(ms) {
+    if (open || !coverHeld.length || !viz.fx.smooth) return;
+    const t = ms + LEAD_MS / 2;
+    for (const { n, e } of coverHeld) heldTick([n], e, t);
   }
 
   function switchLine(i, jump) {
     nodes[active]?.classList.remove('on');
-    for (const w of wordNodes[active] || []) { w.classList.remove('sung', 'now'); w.style.removeProperty('--p'); }
+    for (const w of wordNodes[active] || []) {
+      w.classList.remove('sung', 'now');
+      w.style.removeProperty('--p');
+      // Held letters: their glow fades out (the transition) as the line is left behind.
+      for (const lt of w.querySelectorAll('.lt')) lt.classList.remove('sung', 'lit');
+    }
     active = i;
     inGap = false;
     wordState = (wordNodes[i] || []).map(() => -1);
     const node = nodes[i];
     node?.classList.add('on');
     // The cover line: the words being sung, or a note between them.
-    const text = i >= 0 ? (shown.lyrics.lines[i].text || '').trim() : '';
-    const line = el('span', text && text !== '♪' ? text : '♪');
-    np.lyricLine.replaceChildren(line);
+    np.lyricLine.replaceChildren(coverLine(i));
     if (open && node && performance.now() - userScrolledAt > 4000) {
       // Smooth on devices that keep up; a jump where the visualiser had to cut back.
       np.lyrics.scrollTo({
@@ -1879,7 +1966,14 @@ const lyricsView = (() => {
         w.classList.toggle('now', st === 1);
         if (st !== 1) w.style.removeProperty('--p');
       }
-      if (st === 1) w.style.setProperty('--p', `${(((t - s) / Math.max(1, e - s)) * 100).toFixed(1)}%`);
+      if (st === 1 && !w.classList.contains('held')) {
+        w.style.setProperty('--p', `${(((t - s) / Math.max(1, e - s)) * 100).toFixed(1)}%`);
+      }
+      // Held notes light letter by letter, crest and glow (not where effects were cut back: there
+      // they light whole, like every other word).
+      if (!whole && w.classList.contains('held') && st > 0 && t < e + HELD_GLOW_AFTER_MS + 50) {
+        heldTick(w.querySelectorAll('.lt'), e, t);
+      }
     }
   }
 
@@ -1935,9 +2029,9 @@ const viz = (() => {
     return BAR_STYLES.some(([k]) => k === s) ? s : 'bars';
   };
   let running = false, raf = 0, w = 0, h = 0, scale = 1;
-  // The kick drum (see kickFollow): its level smoothed, its recent average, and two envelopes:
-  // `beat` for the cover pulse and the background, `glow` softer and slower for the glow.
-  let kickLevel = 0, kickAvg = 0, beat = 0, glow = 0, lastT = 0;
+  // The kick drum (see kickFollow): its level smoothed, its recent average, and an envelope per
+  // effect: `beat` for the cover pulse, `flash` for the background, `glow` softer for the glow.
+  let kickLevel = 0, kickAvg = 0, beat = 0, flash = 0, glow = 0, lastT = 0;
   let feed = null;
   let artRect = null, artRectAt = 0;
   let frameNo = 0;
@@ -1992,7 +2086,8 @@ const viz = (() => {
     const box = $('#np');
     for (const k of ['drift', 'float', 'beat', 'pulse']) box.classList.toggle(`no-${k}`, !(fx[k] > 0));
     box.classList.toggle('no-viz', !(fx.bars > 0) && !(fx.glow > 0));
-    // The CSS animations' reach (see np-drift, np-float).
+    // The CSS animations: the drift's speed (its reach is fixed, as far as the backdrop allows),
+    // the floating cover's reach (see np-drift, np-float).
     box.style.setProperty('--drift', String(fx.drift));
     box.style.setProperty('--float', String(fx.float));
     box.style.setProperty('--lyric-feather', `${(0.3 * fx.smooth).toFixed(2)}em`);
@@ -2117,7 +2212,7 @@ const viz = (() => {
 
     if (fx.pulse > 0) np.art.style.setProperty('--pulse', (1 + beat * 0.045 * fx.pulse).toFixed(4));
     // Stronger flashes: a darker rest and a brighter beat.
-    if (fx.beat > 0) np.bg.style.setProperty('--beat', Math.min(1, 0.8 - 0.12 * (fx.beat - 1) + beat * 0.35 * fx.beat).toFixed(3));
+    if (fx.beat > 0) np.bg.style.setProperty('--beat', Math.min(1, 0.8 - 0.12 * (fx.beat - 1) + flash * 0.35 * fx.beat).toFixed(3));
   }
 
   // The kick drum's bands: the lowest bands are single FFT bins ~22 Hz apart (Spectrum on the app
@@ -2131,8 +2226,8 @@ const viz = (() => {
   /**
    * Follows kick-drum hits for the glow, the cover pulse and the background: how far the kick
    * band's energy jumps above its own recent average (so a steady bassline doesn't count), past a
-   * small threshold (so little wobbles don't either). Rises quickly, decays slowly, glow slower
-   * still; in seconds, so the same at any frame rate.
+   * small threshold (so little wobbles don't either). Rises quickly, decays slowly (the pulse
+   * 0.3 s, the background 0.4 s, the glow 0.6 s); in seconds, so the same at any frame rate.
    */
   function kickFollow(t) {
     const dt = lastT ? Math.min(0.1, (t - lastT) / 1000) : 1 / 60;
@@ -2142,8 +2237,9 @@ const viz = (() => {
     kickLevel = ease(kickLevel, e, 0.012, dt); // takes the edge off the ~40 Hz feed's steps
     kickAvg = ease(kickAvg, kickLevel, 1.5, dt);
     const hit = Math.min(1, Math.max(0, (kickLevel - kickAvg - 0.035) * 5));
-    beat = ease(beat, hit, hit > beat ? 0.03 : 0.4, dt);
-    glow = ease(glow, hit, hit > glow ? 0.06 : 0.8, dt);
+    beat = ease(beat, hit, hit > beat ? 0.03 : 0.3, dt); // cover pulse
+    flash = ease(flash, hit, hit > flash ? 0.03 : 0.4, dt); // background
+    glow = ease(glow, hit, hit > glow ? 0.06 : 0.6, dt);
   }
 
   /**
@@ -2299,7 +2395,7 @@ const viz = (() => {
       running = false;
       cancelAnimationFrame(raf);
       disconnect();
-      kickLevel = kickAvg = beat = glow = lastT = 0;
+      kickLevel = kickAvg = beat = flash = glow = lastT = 0;
       shown.fill(0);
       slow1.fill(0);
       slow2.fill(0);
@@ -3692,7 +3788,7 @@ const BAR_STYLES = [
 
 /** The full-screen effects that can be switched one by one (AppSettings.FX_KEYS on the TV). */
 const EFFECTS = [
-  ['drift', 'Background drift', 'The blurred background slowly moves and turns.'],
+  ['drift', 'Background drift', 'The blurred background glides around the screen. Stronger is faster.'],
   ['beat', 'Background flashes with the beat', 'The background brightens on every beat.'],
   ['glow', 'Glow behind the cover', 'A coloured glow that breathes with the bass.'],
   ['pulse', 'Cover pulses with the beat', 'The cover grows a little on every beat.'],

@@ -396,17 +396,28 @@ input[type=range]:hover::-webkit-slider-runnable-track { background: linear-grad
 #np .np-bg canvas {
   position: absolute; left: -15%; top: -15%; width: 130%; height: 130%;
   opacity: 0; transition: opacity 1.4s ease, translate 8s ease-in-out;
-  animation: np-drift 34s ease-in-out infinite alternate;
-  /* Against OLED burn-in: the page moves this a few percent every so often (--shift), on top of
-     the drift, and also when the drift is off on slow devices. */
+  /* --drift: the effect's strength (0–2) from Settings sets the speed, not the distance: one loop
+     takes 24 s at 100 %, 12 s at 200 %, 48 s at 50 %. */
+  animation: np-drift calc(24s / var(--drift, 1)) ease-in-out infinite;
+  /* Against OLED burn-in: the page moves this a few percent every so often (--shift, up to ±4 %),
+     on top of the drift, and also when the drift is off on slow devices. */
   translate: var(--shift, 0 0);
 }
 #np .np-bg canvas.on { opacity: 1; }
-/* --drift: the effect's strength (0–2) from Settings; 2 drifts twice as far. */
+/*
+ * The drift: always the same, as far as it can go while the backdrop still covers the screen.
+ * The canvas is 130 % of the screen and centred, so it overlaps each edge by 15 % of the screen,
+ * which is 11.5 % of the canvas (translate's percentages are of the canvas, per axis). Drift
+ * (up to 7 %) and the burn-in shift (up to 4 %) together stay inside that on any screen shape.
+ * It only ever zooms in (that adds margin), and doesn't rotate (rotating would cut the corners in
+ * by an amount that depends on the screen's shape).
+ */
 @keyframes np-drift {
-  0% { transform: scale(1) translate(0, 0) rotate(0deg); }
-  50% { transform: scale(calc(1 + .12 * var(--drift, 1))) translate(calc(-3% * var(--drift, 1)), calc(2% * var(--drift, 1))) rotate(calc(4deg * var(--drift, 1))); }
-  100% { transform: scale(calc(1 + .05 * var(--drift, 1))) translate(calc(3% * var(--drift, 1)), calc(-2% * var(--drift, 1))) rotate(calc(-3deg * var(--drift, 1))); }
+  0%, 100% { transform: scale(1.04) translate(0, 0); }
+  20% { transform: scale(1.1) translate(-7%, -4%); }
+  45% { transform: scale(1.06) translate(6%, -7%); }
+  70% { transform: scale(1.1) translate(7%, 6%); }
+  88% { transform: scale(1.05) translate(-5%, 7%); }
 }
 /* Keeps the controls readable over a bright backdrop. */
 #np .np-bg::after { content: ''; position: absolute; inset: 0; background: radial-gradient(ellipse at center, transparent 30%, rgb(0 0 0 / .45) 100%); }
@@ -455,7 +466,32 @@ input[type=range]:hover::-webkit-slider-runnable-track { background: linear-grad
    singer (--p) with a soft edge, by clipping a gradient to its glyphs. */
 #np .ly.on:has(.w) { color: color-mix(in oklab, var(--foreground) 50%, var(--background)); }
 #np .ly.on .w.sung { color: var(--foreground); }
-#np .ly.on .w.now {
+/* Held notes (as in Limusic, layout.css lyric-held / lyric-halo): a word sung for a second or more
+   lights letter by letter; each letter crests as it is reached and glows until just after the
+   word ends (fading in quickly, out slowly). Lit by letters, so no sweep across the word. */
+#np .lt { display: inline-block; transition: text-shadow 1.2s ease-out; }
+#np .ly.on .w.held .lt.sung { color: var(--foreground); }
+#np .ly.on .w.held .lt.sung, #np .cover-lyric .lt.sung { animation: lyric-held .9s cubic-bezier(.3, .7, .4, 1) both; }
+#np .ly.on .w.held .lt.lit {
+  text-shadow: 0 0 .18em color-mix(in oklab, var(--foreground) 55%, transparent), 0 0 .55em color-mix(in oklab, var(--foreground) 30%, transparent);
+  transition-duration: .3s;
+}
+/* A cover line with held notes (short enough for two lines, see coverLine): not clipped, so the
+   glow and the crest show whole. */
+#np .cover-lyric span.has-held { display: block; overflow: visible; }
+/* (The cover line keeps its own shadow, which keeps it readable over a bright backdrop.) */
+#np .cover-lyric .lt.lit {
+  text-shadow: 0 2px 12px rgb(0 0 0 / .5), 0 0 .18em color-mix(in oklab, var(--foreground) 55%, transparent), 0 0 .55em color-mix(in oklab, var(--foreground) 30%, transparent);
+  transition-duration: .3s;
+}
+@keyframes lyric-held {
+  40% { translate: 0 -.12em; scale: 1.12; }
+  to { translate: 0 0; scale: 1; }
+}
+@media (prefers-reduced-motion: reduce) {
+  #np .lt.sung { animation: none !important; }
+}
+#np .ly.on .w.now:not(.held) {
   background-image: linear-gradient(90deg, var(--foreground) calc(var(--p, 0%) - var(--lyric-feather, .3em)), color-mix(in oklab, var(--foreground) 50%, var(--background)) calc(var(--p, 0%) + var(--lyric-feather, .3em)));
   -webkit-background-clip: text; background-clip: text; color: transparent;
 }
