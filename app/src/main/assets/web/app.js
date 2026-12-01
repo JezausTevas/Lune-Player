@@ -1486,6 +1486,9 @@ function npShell() {
 
 function openNowPlaying() {
   if (!state?.current) return;
+  // Phones: the queue covers the whole screen, above the player; it would hide it (and the bar,
+  // which the player replaces). Opening the player puts it on top. (Its Queue tab brings it back.)
+  if (queueOpen && PHONE_LAYOUT.matches) toggleQueue();
   npOpen = true;
   npShell();
   $('#np').hidden = false;
@@ -1931,7 +1934,10 @@ const viz = (() => {
     const s = (TV ? tvSettings().tvBarStyle : localStorage.getItem(BAR_STYLE_KEY)) || 'bars';
     return BAR_STYLES.some(([k]) => k === s) ? s : 'bars';
   };
-  let running = false, raf = 0, w = 0, h = 0, scale = 1, bassShown = 0, bassAvg = 0;
+  let running = false, raf = 0, w = 0, h = 0, scale = 1;
+  // The kick drum (see kickFollow): its level smoothed, its recent average, and two envelopes:
+  // `beat` for the cover pulse and the background, `glow` softer and slower for the glow.
+  let kickLevel = 0, kickAvg = 0, beat = 0, glow = 0, lastT = 0;
   let feed = null;
   let artRect = null, artRectAt = 0;
   let frameNo = 0;
@@ -2090,11 +2096,7 @@ const viz = (() => {
       const d = target[i] - shown[i];
       shown[i] += d * (d > 0 ? 0.55 : 0.12);
     }
-    // The beat: bass rising above its own recent average (loud music shouldn't pulse constantly).
-    const bass = (target[2] + target[3] + target[4] + target[5] + target[6]) / 5;
-    bassAvg += (bass - bassAvg) * 0.03;
-    const kick = Math.min(1, Math.max(0, (bass - bassAvg) * 4 + bass * 0.15));
-    bassShown += (kick - bassShown) * (kick > bassShown ? 0.5 : 0.1);
+    kickFollow(t);
     const [r, gg, b] = np.accent;
     if (fx.bars > 0 || fx.glow > 0) g.clearRect(0, 0, w, h);
 
@@ -2103,19 +2105,45 @@ const viz = (() => {
     if (art?.size) {
       const cx = art.cx * scale;
       const cy = art.cy * scale;
-      const rad = art.size * scale * (0.62 + bassShown * 0.45 * fx.glow);
-      const glow = g.createRadialGradient(cx, cy, rad * 0.25, cx, cy, rad);
-      glow.addColorStop(0, `rgba(${r},${gg},${b},${Math.min(1, (0.18 + bassShown * 0.42) * fx.glow).toFixed(3)})`);
-      glow.addColorStop(1, `rgba(${r},${gg},${b},0)`);
-      g.fillStyle = glow;
+      const rad = art.size * scale * (0.62 + glow * 0.45 * fx.glow);
+      const halo = g.createRadialGradient(cx, cy, rad * 0.25, cx, cy, rad);
+      halo.addColorStop(0, `rgba(${r},${gg},${b},${Math.min(1, (0.18 + glow * 0.42) * fx.glow).toFixed(3)})`);
+      halo.addColorStop(1, `rgba(${r},${gg},${b},0)`);
+      g.fillStyle = halo;
       g.fillRect(cx - rad, cy - rad, rad * 2, rad * 2);
     }
 
     if (fx.bars > 0) drawSpectrum(g, r, gg, b);
 
-    if (fx.pulse > 0) np.art.style.setProperty('--pulse', (1 + bassShown * 0.045 * fx.pulse).toFixed(4));
+    if (fx.pulse > 0) np.art.style.setProperty('--pulse', (1 + beat * 0.045 * fx.pulse).toFixed(4));
     // Stronger flashes: a darker rest and a brighter beat.
-    if (fx.beat > 0) np.bg.style.setProperty('--beat', Math.min(1, 0.8 - 0.12 * (fx.beat - 1) + bassShown * 0.35 * fx.beat).toFixed(3));
+    if (fx.beat > 0) np.bg.style.setProperty('--beat', Math.min(1, 0.8 - 0.12 * (fx.beat - 1) + beat * 0.35 * fx.beat).toFixed(3));
+  }
+
+  // The kick drum's bands: the lowest bands are single FFT bins ~22 Hz apart (Spectrum on the app
+  // side: 2048 points at 44.1 or 48 kHz), so 1–3 are about 45–95 Hz, a kick's body. Band 0 is
+  // sub-bass rumble; above ~100 Hz the bass guitar and low toms would make it twitch.
+  const KICK_BANDS = [1, 2, 3];
+  const KICK_WEIGHTS = [0.3, 0.4, 0.3];
+  /** Exponential smoothing with time constant [tau] seconds over [dt] seconds. */
+  const ease = (from, to, tau, dt) => from + (to - from) * (1 - Math.exp(-dt / tau));
+
+  /**
+   * Follows kick-drum hits for the glow, the cover pulse and the background: how far the kick
+   * band's energy jumps above its own recent average (so a steady bassline doesn't count), past a
+   * small threshold (so little wobbles don't either). Rises quickly, decays slowly, glow slower
+   * still; in seconds, so the same at any frame rate.
+   */
+  function kickFollow(t) {
+    const dt = lastT ? Math.min(0.1, (t - lastT) / 1000) : 1 / 60;
+    lastT = t;
+    let e = 0;
+    for (let i = 0; i < KICK_BANDS.length; i++) e += target[KICK_BANDS[i]] * KICK_WEIGHTS[i];
+    kickLevel = ease(kickLevel, e, 0.012, dt); // takes the edge off the ~40 Hz feed's steps
+    kickAvg = ease(kickAvg, kickLevel, 1.5, dt);
+    const hit = Math.min(1, Math.max(0, (kickLevel - kickAvg - 0.035) * 5));
+    beat = ease(beat, hit, hit > beat ? 0.03 : 0.4, dt);
+    glow = ease(glow, hit, hit > glow ? 0.06 : 0.8, dt);
   }
 
   /**
@@ -2271,12 +2299,11 @@ const viz = (() => {
       running = false;
       cancelAnimationFrame(raf);
       disconnect();
+      kickLevel = kickAvg = beat = glow = lastT = 0;
       shown.fill(0);
       slow1.fill(0);
       slow2.fill(0);
       peak.fill(0);
-      bassShown = 0;
-      bassAvg = 0;
     },
   };
 })();
