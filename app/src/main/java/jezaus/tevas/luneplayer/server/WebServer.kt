@@ -18,6 +18,7 @@ import jezaus.tevas.luneplayer.AppSettings
 import jezaus.tevas.luneplayer.auth.WebLogin
 import jezaus.tevas.luneplayer.auth.YouTubeAuth
 import jezaus.tevas.luneplayer.cec.HdmiCec
+import jezaus.tevas.luneplayer.update.Updater
 import jezaus.tevas.luneplayer.innertube.InnerTube
 import jezaus.tevas.luneplayer.innertube.SongItem
 import jezaus.tevas.luneplayer.innertube.objects
@@ -51,6 +52,7 @@ class WebServer(
     private val discovery: Discovery,
     private val audioFx: AudioFx,
     private val cec: HdmiCec,
+    private val updater: Updater,
 ) : NanoHTTPD(host, port) {
 
     private val main = Handler(Looper.getMainLooper())
@@ -335,6 +337,12 @@ class WebServer(
                 if (!b.has("on")) throw BadRequest("missing 'on'")
                 cec.power(address, b.optBoolean("on"))
                 return json(JSONObject().put("ok", true))
+            }
+            // The app's updates (Updater); their progress goes out with the state as `update`.
+            "update/check" -> return json(updater.checkNow())
+            "update/install" -> {
+                updater.installLater()
+                return json(updater.toJson())
             }
             "cec/volume" -> {
                 val key = b.optString("key").takeIf { it in setOf("up", "down", "mute") }

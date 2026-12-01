@@ -21,6 +21,9 @@ class AppSettings(context: Context) {
     /** Start the player (and its web server) when the TV boots. */
     val autostart: Boolean get() = prefs.getBoolean(KEY_AUTOSTART, false)
 
+    /** Look for a new release on GitHub now and then (Updater); installing is always asked for. */
+    val updateCheck: Boolean get() = prefs.getBoolean(KEY_UPDATE_CHECK, true)
+
     /**
      * Let other devices on the network connect: the web server listens on every interface
      * (0.0.0.0). Off, the default, it listens on 127.0.0.1 only and just this device plays.
@@ -44,6 +47,7 @@ class AppSettings(context: Context) {
 
     fun toJson(): JSONObject = JSONObject()
         .put("autostart", autostart)
+        .put("updateCheck", updateCheck)
         .put("allowNetwork", allowNetwork)
         .put("tvEffects", prefs.getString(KEY_TV_EFFECTS, "auto"))
         // Custom: which effects are on (missing ones are on).
@@ -72,6 +76,7 @@ class AppSettings(context: Context) {
             e.putString(KEY_DEVICE_NAME, name)
         }
         if (changes.has("autostart")) e.putBoolean(KEY_AUTOSTART, changes.optBoolean("autostart"))
+        if (changes.has("updateCheck")) e.putBoolean(KEY_UPDATE_CHECK, changes.optBoolean("updateCheck"))
         if (changes.has("allowNetwork")) e.putBoolean(KEY_ALLOW_NETWORK, changes.optBoolean("allowNetwork"))
         if (changes.has("tvBurnIn")) e.putBoolean(KEY_TV_BURN_IN, changes.optBoolean("tvBurnIn"))
         if (changes.has("lyricsOffset")) {
@@ -103,6 +108,7 @@ class AppSettings(context: Context) {
     companion object {
         private const val PREFS = "settings"
         private const val KEY_AUTOSTART = "autostart"
+        private const val KEY_UPDATE_CHECK = "update_check"
         private const val KEY_ALLOW_NETWORK = "allow_network"
         private const val KEY_TV_EFFECTS = "tv_effects"
         private const val KEY_TV_BURN_IN = "tv_burn_in"

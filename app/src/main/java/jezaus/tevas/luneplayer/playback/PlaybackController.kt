@@ -82,6 +82,9 @@ class PlaybackController(
     /** The sound effects (AudioFx), with what the audio output can take. */
     var audio: (() -> JSONObject)? = null
 
+    /** The app's own updates (Updater): this version, a newer one, download progress. */
+    var update: (() -> JSONObject)? = null
+
     /**
      * While it upmixes, the volume is applied after the matrix (AudioFx.upmixVolume): the system's
      * media volume doesn't reach a multichannel HDMI output, so the upmix volume follows it.
@@ -680,6 +683,7 @@ class PlaybackController(
         lastError?.let { state.put("error", it) }
         account?.invoke()?.let { state.put("account", it) }
         settings?.invoke()?.let { state.put("settings", it) }
+        update?.invoke()?.let { state.put("update", it) }
         val cur = player.currentMediaItemIndex
         state.put("index", if (player.mediaItemCount == 0) -1 else cur)
         currentSong()?.let { song ->

@@ -1191,6 +1191,7 @@ function applyState(s) {
   if (npOpen) renderNowPlaying();
   if (queueOpen) renderQueue();
   renderAccount(s.account || { status: 'signedOut' });
+  renderUpdate(s.update);
   phoneControls.sync();
   viz.refresh();
   lyricsView.settingsChanged();
@@ -3571,6 +3572,83 @@ function cecControls(c, fill) {
   ];
 }
 
+/* ================================================================ updates (Updater) */
+
+/** The Updates sections on screen, refreshed with every state (download progress and all). */
+const updateViews = new Set();
+
+function renderUpdate(u) {
+  for (const f of [...updateViews]) f(u);
+  // Once per version and browser session: a newer Lune is out.
+  if (u?.available && u.latest && !sessionStorage.getItem('jt.updateToast.' + u.latest.version)) {
+    sessionStorage.setItem('jt.updateToast.' + u.latest.version, '1');
+    toast(`Lune ${u.latest.version} is available: Settings → Updates`);
+  }
+}
+
+/**
+ * This version, a newer one from GitHub, and installing it. Installs on the player device: through
+ * its debugging or root connection where TV control is set up, else Android asks on its screen.
+ */
+function updateSection() {
+  const title = el('div.setting-title');
+  const desc = el('div.setting-desc');
+  const notes = el('a.btn', { target: '_blank', rel: 'noopener', hidden: true }, icon('open', 'sm'), 'What’s new');
+  const check = el('button.btn', { type: 'button' }, 'Check now');
+  const install = el('button.btn.primary', { type: 'button', hidden: true }, 'Update');
+  const busy = (u) => ['checking', 'downloading', 'installing', 'confirm'].includes(u?.state);
+  const show = (u) => {
+    if (!u) return;
+    const l = u.latest;
+    title.textContent = `Lune ${u.current}`;
+    const v = l?.version || 'the update';
+    desc.textContent = {
+      checking: 'Checking for updates…',
+      downloading: `Downloading ${v}… ${u.progress} %`,
+      installing: `Installing ${v}… Lune restarts by itself when it’s done.`,
+      confirm: `Confirm the update on ${PLAYER}’s screen (or in its notifications).`,
+    }[u.state] || (u.error ? u.error
+      : u.available ? `Version ${l.version} is available.`
+      : u.checkedAt ? `Up to date. Last checked ${new Date(u.checkedAt).toLocaleString()}.`
+      : 'Not checked yet.');
+    check.disabled = busy(u);
+    install.hidden = !u.available;
+    install.disabled = busy(u);
+    notes.hidden = !l;
+    if (l) notes.href = l.page;
+  };
+  check.addEventListener('click', async () => {
+    check.disabled = true;
+    try {
+      const u = await apiPost('update/check');
+      show(u);
+      if (!u.error && !u.available) toast('Lune is up to date');
+    } catch { /* toasted */ }
+  });
+  install.addEventListener('click', async () => {
+    install.disabled = true;
+    if (!SERVED_HERE) toast(`Updating ${PLAYER}: confirm on its screen if it asks`);
+    try { show(await apiPost('update/install')); } catch { /* toasted */ }
+  });
+  const s = tvSettings();
+  const section = el('section.settings-group',
+    el('h2', 'Updates'),
+    el('div.setting', el('div.setting-text', title, desc), el('div.setting-choices', notes, check, install)),
+    switchRow('Check for updates automatically',
+      `Every 12 hours ${PLAYER} looks for a new release on GitHub. Nothing is installed until you choose Update.`,
+      s.updateCheck !== false, (v) => saveTvSetting({ updateCheck: v })));
+  // Dropped once the page has moved on (the section was on screen and no longer is).
+  let shown = false;
+  const refresh = (u) => {
+    if (section.isConnected) shown = true;
+    else if (shown) { updateViews.delete(refresh); return; }
+    show(u);
+  };
+  updateViews.add(refresh);
+  show(state?.update);
+  return section;
+}
+
 function pageSettings() {
   const s = tvSettings();
   const a = account;
@@ -3654,7 +3732,8 @@ function pageSettings() {
     players,
     tv,
     cecSection(),
-    device);
+    device,
+    updateSection());
 }
 
 /* ================================================================ boot */

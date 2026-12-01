@@ -1,15 +1,14 @@
 # Lune Player
 
-A YouTube Music player for Android TV and set-top boxes, controlled from any phone or computer on
+A Music player for Android TV and set-top boxes, controlled from any phone or computer on
 the same network. The TV plays the music; a web page served by the TV is the remote.
 
-Lune Player is an Android port of **[Limusic](https://github.com/SimoHypers/limusic)** by
-SimoHypers: its YouTube Music client, stream resolution, lyrics, sound effects and interface are
-ported from Limusic or modelled on it. See [Credits](#credits).
+Lune Player was inspired by **[Limusic](https://github.com/SimoHypers/limusic)** by
+SimoHypers. See [Credits](#credits).
 
 ## Features
 
-- **Browse and play YouTube Music**: home, moods, search, albums, artists, playlists, radio and
+- **Browse and play Music**: home, moods, search, albums, artists, playlists, radio and
   autoplay, with or without signing in. Signed in: your library, likes and playlists.
 - **Remote control from the browser**: the TV serves the UI on your LAN (scan the QR code on the
   TV). Several devices can control it at once, and other Lune players on the network are listed.

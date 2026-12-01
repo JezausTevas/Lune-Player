@@ -10,6 +10,7 @@ import dadb.AdbAuthException
 import dadb.AdbConnectException
 import dadb.AdbKeyPair
 import dadb.Dadb
+import dadb.InstallResult
 import org.json.JSONObject
 import java.io.File
 import java.io.IOException
@@ -141,6 +142,35 @@ class HdmiCec(context: Context) {
         }
     }
 
+    /**
+     * Installs [apk] (an update of this app) through the shell, without Android's confirmation:
+     * streamed over ADB, or `pm install` as root. Replacing the app ends this process, so a
+     * successful install may never return. False when not set up; an IOException if it failed.
+     */
+    fun installApk(apk: File): Boolean = synchronized(lock) {
+        when (method) {
+            null -> false
+            METHOD_ROOT -> {
+                val out = su("pm install -r ${quote(apk.absolutePath)}", INSTALL_TIMEOUT_MS)
+                if (!out.contains("Success")) throw IOException("Install failed: ${out.trim().take(300)}")
+                true
+            }
+            else -> {
+                // A connection of its own: the answer comes after the install, past the usual timeout.
+                val d = Dadb.create(HOST, PORT, AdbKeyPair.read(privateKey, publicKey), CONNECT_TIMEOUT_MS, INSTALL_TIMEOUT_MS.toInt())
+                val r = try {
+                    d.install(apk, "-r")
+                } catch (e: IOException) {
+                    throw IOException(explain(e), e)
+                } finally {
+                    runCatching { d.close() }
+                }
+                if (r is InstallResult.Failure) throw IOException("Install failed: ${r.reason.trim().take(300)}")
+                true
+            }
+        }
+    }
+
     // --- ADB ----------------------------------------------------------------------------------
 
     private class UnsupportedCec(message: String) : IOException(message)
@@ -242,5 +272,7 @@ class HdmiCec(context: Context) {
         private const val APPROVE_TIMEOUT_MS = 60_000
         /** One Touch Play waits up to 10 s for the TV; the shell's VM takes a moment to start. */
         private const val COMMAND_TIMEOUT_MS = 20_000
+        /** Installing an update: dex optimisation can take a while on a slow box. */
+        private const val INSTALL_TIMEOUT_MS = 180_000L
     }
 }

@@ -57,6 +57,7 @@ import androidx.media3.session.MediaStyleNotificationHelper
 import jezaus.tevas.luneplayer.auth.WebLogin
 import jezaus.tevas.luneplayer.auth.YouTubeAuth
 import jezaus.tevas.luneplayer.cec.HdmiCec
+import jezaus.tevas.luneplayer.update.Updater
 import jezaus.tevas.luneplayer.innertube.InnerTube
 import jezaus.tevas.luneplayer.playback.AnalyzingAudioSink
 import jezaus.tevas.luneplayer.playback.ChunkedDataSource
@@ -89,6 +90,15 @@ class PlayerService : Service() {
     private val settings by lazy { AppSettings(this).also { it.defaultDeviceName = ::deviceName } }
     private val audioFx by lazy { AudioFx(this) }
     private val cec by lazy { HdmiCec(this) }
+    private lateinit var updater: Updater
+
+    /** Settings → "Check for updates automatically": a look at the GitHub releases now and then. */
+    private val updateCheck = object : Runnable {
+        override fun run() {
+            if (settings.updateCheck) updater.checkLater()
+            mainHandler.postDelayed(this, Updater.CHECK_EVERY_MS)
+        }
+    }
     private lateinit var player: ExoPlayer
     private lateinit var session: MediaSession
     private var server: WebServer? = null
@@ -123,6 +133,7 @@ class PlayerService : Service() {
             .readTimeout(30, TimeUnit.SECONDS)
             .build()
         artHttp = http
+        updater = Updater(this, http, cec)
         val innerTube = InnerTube(http)
         val auth = YouTubeAuth(this, http, scope)
         innerTube.webSession = auth.webSession()
@@ -229,6 +240,10 @@ class PlayerService : Service() {
         controller.settings = { settings.toJson() }
         controller.audio = { audioFx.toJson().put("output", audioFx.outputInfo()) }
         controller.audioFx = audioFx
+        controller.update = { updater.toJson() }
+        updater.onChanged = { mainHandler.post { controller.publish() } }
+        // Not right at start: the box may still be connecting to the network.
+        mainHandler.postDelayed(updateCheck, UPDATE_FIRST_CHECK_MS)
         player.playbackParameters = PlaybackParameters(audioFx.speed.toFloat(), audioFx.pitch)
         // AudioFx is changed on the player's thread (WebServer's "audio"), so these run there.
         audioFx.onPlaybackParams = { speed: Float, pitch: Float -> player.playbackParameters = PlaybackParameters(speed, pitch) }
@@ -323,7 +338,7 @@ class PlayerService : Service() {
         val ports = listOfNotNull(preferPort) + (WebServer.DEFAULT_PORT until WebServer.DEFAULT_PORT + 10)
         for (port in ports.distinct()) {
             try {
-                val s = WebServer(applicationContext, host, port, controller, innerTube, http, auth, settings, discovery, audioFx, cec)
+                val s = WebServer(applicationContext, host, port, controller, innerTube, http, auth, settings, discovery, audioFx, cec, updater)
                 s.start(SOCKET_TIMEOUT_MS, false)
                 server = s
                 // Announced only while other devices can actually connect.
@@ -375,6 +390,7 @@ class PlayerService : Service() {
 
     override fun onDestroy() {
         instance = null
+        mainHandler.removeCallbacks(updateCheck)
         remote?.stop()
         discovery.stop()
         server?.stop()
@@ -555,6 +571,7 @@ class PlayerService : Service() {
         private const val ACTION_REMOTE_PREVIOUS = "jezaus.tevas.luneplayer.REMOTE_PREVIOUS"
         /** The other player's notification, while this device plays music of its own. */
         private const val REMOTE_NOTIFICATION_ID = 2
+        private const val UPDATE_FIRST_CHECK_MS = 30_000L
         private const val CUSTOM_EXIT = "jezaus.tevas.luneplayer.session.EXIT"
 
         /**
