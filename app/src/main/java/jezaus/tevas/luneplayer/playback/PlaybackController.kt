@@ -133,10 +133,14 @@ class PlaybackController(
 
     /**
      * The upmix changed the number of channels: the audio output is set up again, which happens
-     * when the player prepares. Picks up where it was, a short gap.
+     * when the player prepares. Picks up where it was, a short gap. Also after playback stopped on
+     * an error (an output that wouldn't open): the new layout gets its try.
      */
     fun reconfigureAudio() {
-        if (player.mediaItemCount == 0 || player.playbackState == Player.STATE_IDLE) return
+        if (player.mediaItemCount == 0) return
+        if (player.playbackState == Player.STATE_IDLE && player.playerError == null) return
+        Log.i(TAG, "audio output set up again for ${audioFx?.upmix?.layout ?: "stereo"}")
+        lastError = null
         val index = player.currentMediaItemIndex
         val at = player.currentPosition
         val play = player.playWhenReady
@@ -512,7 +516,11 @@ class PlaybackController(
         val fx = audioFx ?: return
         if (!fx.upmixing || audioManager.isVolumeFixed) return
         val p = systemVolumePercent()
-        if (p != fx.upmixVolume) fx.setUpmixVolume(p)
+        if (p != fx.upmixVolume) {
+            // (In the log: whether the system's volume moves at all while the upmix plays.)
+            Log.i(TAG, "upmix volume follows the system's: ${fx.upmixVolume} → $p %")
+            fx.setUpmixVolume(p)
+        }
     }
 
     /** The system's media volume changed: followed at once, not at the next tick. */
@@ -635,6 +643,11 @@ class PlaybackController(
             return
         }
 
+        // The audio output couldn't be opened for the upmix's 5.1 / 7.1 (the device or what it's
+        // connected to won't take that many channels): not this track's fault, and every track would
+        // fail the same way. Step down a layout and carry on from here.
+        if (fallBackFromUpmix(error)) return
+
         val title = item?.mediaMetadata?.title ?: "this track"
         lastError = resolveError?.message?.let { "$title: $it" } ?: "Couldn't play $title"
         if (resolveError?.affectsEveryTrack == true) {
@@ -649,6 +662,31 @@ class PlaybackController(
             player.play()
         }
         publish()
+    }
+
+    /**
+     * An audio output error while upmixing: 7.1 falls back to 5.1, 5.1 to stereo; the track goes on
+     * from where it was, with a note saying what happened. False when it's another kind of error.
+     */
+    private fun fallBackFromUpmix(error: PlaybackException): Boolean {
+        val fx = audioFx ?: return false
+        if (!fx.upmixing || error.errorCode !in AUDIO_OUTPUT_ERRORS) return false
+        val from = fx.upmix.layout
+        val to = if (fx.upmix.channelCount == 8) UpmixConfig.L51 else UpmixConfig.STEREO
+        val why = generateSequence(error as Throwable?) { it.cause }.mapNotNull { it.message }.lastOrNull()
+        Log.w(TAG, "audio output refused $from (${error.errorCodeName}: $why); falling back to $to", error)
+        val index = player.currentMediaItemIndex
+        val pos = player.currentPosition
+        val play = player.playWhenReady
+        // (Saved like a change made in Settings; its re-preparing is skipped, the player being idle.)
+        fx.update(JSONObject().put("upmix", JSONObject().put("layout", to).put("preset", "")))
+        lastError = "This device's audio output wouldn't play $from" +
+            (why?.let { " ($it)" } ?: "") + ", so it's back to ${if (to == UpmixConfig.STEREO) "stereo" else to}."
+        player.prepare()
+        player.seekTo(index, pos)
+        player.playWhenReady = play
+        publish()
+        return true
     }
 
     // --- state --------------------------------------------------------------------------------
@@ -702,6 +740,11 @@ class PlaybackController(
     companion object {
         private const val TAG = "PlaybackController"
         const val SCHEME = "ytm"
+        /** The audio output couldn't be set up or written to (AudioTrack / AudioSink). */
+        private val AUDIO_OUTPUT_ERRORS = setOf(
+            PlaybackException.ERROR_CODE_AUDIO_TRACK_INIT_FAILED,
+            PlaybackException.ERROR_CODE_AUDIO_TRACK_WRITE_FAILED,
+        )
         private const val VOLUME_CHANGED_ACTION = "android.media.VOLUME_CHANGED_ACTION"
         private const val EXTRA_VOLUME_STREAM_TYPE = "android.media.EXTRA_VOLUME_STREAM_TYPE"
         private const val EXTRA_SONG = "lune.song"

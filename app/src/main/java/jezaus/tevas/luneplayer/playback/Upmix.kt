@@ -12,9 +12,12 @@ import androidx.media3.common.audio.AudioProcessorChain
 import androidx.media3.common.audio.BaseAudioProcessor
 import androidx.media3.common.audio.SonicAudioProcessor
 import androidx.media3.common.util.UnstableApi
+import android.util.Log
 import java.nio.ByteBuffer
 import kotlin.math.pow
 import kotlin.math.roundToInt
+
+private const val TAG = "Upmix"
 
 /**
  * Stereo to 5.1 or 7.1 through a matrix (see [UpmixConfig]): each speaker gets some of the left
@@ -40,9 +43,12 @@ class UpmixProcessor(private val fx: AudioFx) : BaseAudioProcessor() {
     override fun onConfigure(inputAudioFormat: AudioFormat): AudioFormat {
         val u = fx.upmix
         if (inputAudioFormat.encoding != C.ENCODING_PCM_16BIT || inputAudioFormat.channelCount != 2 || u.channelCount == 2) {
+            if (u.channelCount != 2) Log.w(TAG, "upmix to ${u.layout} skipped: input is $inputAudioFormat")
             return AudioFormat.NOT_SET
         }
         count = u.channelCount
+        // What the audio output is asked for: in the log, to compare with what the device takes.
+        Log.i(TAG, "upmix: 2 → $count channels at ${inputAudioFormat.sampleRate} Hz (${u.layout})")
         return AudioFormat(inputAudioFormat.sampleRate, count, C.ENCODING_PCM_16BIT)
     }
 
@@ -111,6 +117,7 @@ class VolumeProcessor(private val fx: AudioFx) : BaseAudioProcessor() {
 
     override fun onConfigure(inputAudioFormat: AudioFormat): AudioFormat {
         if (inputAudioFormat.encoding != C.ENCODING_PCM_16BIT || !fx.upmixing) return AudioFormat.NOT_SET
+        Log.i(TAG, "upmix volume: ${fx.upmixVolume} % on $inputAudioFormat")
         return inputAudioFormat
     }
 
@@ -155,13 +162,43 @@ class VolumeProcessor(private val fx: AudioFx) : BaseAudioProcessor() {
 }
 
 /**
+ * Multichannel at 48 kHz: many HDMI outputs (and receivers) take 5.1 / 7.1 PCM only at 48 kHz, so a
+ * song streamed at 44.1 kHz (YouTube's AAC; its Opus is 48 kHz) wouldn't play upmixed while others
+ * did. While upmixing, Sonic (next in the chain, already there for tempo and pitch) resamples to
+ * 48 kHz; otherwise it leaves the rate alone.
+ *
+ * Sonic's output rate has to be set before it is configured, and the chain is configured in order:
+ * this sets it then, and stays inactive itself (it never sees a sample).
+ */
+@OptIn(UnstableApi::class)
+private class UpmixRate(private val fx: AudioFx, private val sonic: SonicAudioProcessor) : BaseAudioProcessor() {
+    override fun onConfigure(inputAudioFormat: AudioFormat): AudioFormat {
+        val resample = fx.upmixing && inputAudioFormat.sampleRate != UPMIX_RATE_HZ
+        sonic.setOutputSampleRateHz(if (resample) UPMIX_RATE_HZ else SonicAudioProcessor.SAMPLE_RATE_NO_CHANGE)
+        if (resample) Log.i(TAG, "upmix: resampling ${inputAudioFormat.sampleRate} Hz to $UPMIX_RATE_HZ Hz")
+        return AudioFormat.NOT_SET
+    }
+
+    override fun queueInput(inputBuffer: ByteBuffer) {
+        // Never active: the pipeline doesn't send it audio.
+        inputBuffer.position(inputBuffer.limit())
+    }
+
+    private companion object {
+        const val UPMIX_RATE_HZ = 48_000
+    }
+}
+
+/**
  * Tempo and pitch (Sonic), the equalizer, then reverb, then the upmix and its volume: the effects
  * in the order Limusic applies them, with the room heard at the song's new speed and new tone.
  */
 @OptIn(UnstableApi::class)
 class EffectsChain(fx: AudioFx) : AudioProcessorChain {
     private val sonic = SonicAudioProcessor()
-    private val processors = arrayOf<AudioProcessor>(sonic, EqualizerProcessor(fx), ReverbProcessor(fx), UpmixProcessor(fx), VolumeProcessor(fx))
+    private val processors = arrayOf<AudioProcessor>(
+        UpmixRate(fx, sonic), sonic, EqualizerProcessor(fx), ReverbProcessor(fx), UpmixProcessor(fx), VolumeProcessor(fx),
+    )
 
     override fun getAudioProcessors(): Array<AudioProcessor> = processors
 
