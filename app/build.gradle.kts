@@ -15,8 +15,8 @@ android {
         targetSdk = 37
         // Raise both for every release: the updater compares versionName with the GitHub tag
         // (v1.1 → 1.1), and Android refuses an update whose versionCode is lower.
-        versionCode = 5
-        versionName = "1.3"
+        versionCode = 6
+        versionName = "1.4"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
