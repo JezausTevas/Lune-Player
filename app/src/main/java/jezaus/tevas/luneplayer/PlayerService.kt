@@ -51,7 +51,9 @@ import androidx.media3.exoplayer.audio.AudioSink
 import androidx.media3.exoplayer.audio.DefaultAudioSink
 import jezaus.tevas.luneplayer.playback.AudioFx
 import jezaus.tevas.luneplayer.playback.EffectsChain
+import jezaus.tevas.luneplayer.playback.KeepAliveAudioOutputProvider
 import jezaus.tevas.luneplayer.playback.SessionPlayer
+import androidx.media3.exoplayer.audio.AudioTrackAudioOutputProvider
 import jezaus.tevas.luneplayer.playback.SponsorBlock
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.session.MediaSession
@@ -180,6 +182,8 @@ class PlayerService : Service() {
             override fun buildAudioSink(context: Context, enableFloatOutput: Boolean, enableAudioTrackPlaybackParams: Boolean): AudioSink =
                 AnalyzingAudioSink(
                     DefaultAudioSink.Builder(context)
+                        // An upmix's output stays open across a seek (no HDMI drop-out, see there).
+                        .setAudioOutputProvider(KeepAliveAudioOutputProvider(AudioTrackAudioOutputProvider.Builder(context).build()))
                         .setAudioProcessorChain(EffectsChain(audioFx))
                         .setEnableFloatOutput(false) // the effects work on 16-bit PCM
                         .setEnableAudioOutputPlaybackParameters(false) // tempo and pitch are Sonic's

@@ -435,7 +435,9 @@ input[type=range]:hover::-webkit-slider-runnable-track { background: linear-grad
   color: var(--foreground); background: none; border: 0; padding: 0 8px; border-radius: var(--radius); cursor: pointer;
 }
 #np .cover-lyric[hidden] { display: none; }
-#np .cover-lyric span {
+/* Only the line itself (>): the spans inside a held word (.hw, .lt) would otherwise become vertical
+   boxes too, which stacked their letters one per line. */
+#np .cover-lyric > span {
   display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden;
   animation: np-meta-in .18s ease-out both; text-shadow: 0 2px 12px rgb(0 0 0 / .5);
 }
@@ -480,7 +482,7 @@ input[type=range]:hover::-webkit-slider-runnable-track { background: linear-grad
 }
 /* A cover line with held notes (short enough for two lines, see coverLine): not clipped, so the
    glow and the crest show whole. */
-#np .cover-lyric span.has-held { display: block; overflow: visible; }
+#np .cover-lyric > span.has-held { display: block; overflow: visible; }
 /* (The cover line keeps its own shadow, which keeps it readable over a bright backdrop.) */
 #np .cover-lyric .lt.lit {
   text-shadow: 0 2px 12px rgb(0 0 0 / .5), 0 0 .18em color-mix(in oklab, var(--foreground) 55%, transparent), 0 0 .55em color-mix(in oklab, var(--foreground) 30%, transparent);
