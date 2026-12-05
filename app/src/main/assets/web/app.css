@@ -290,7 +290,7 @@ body.np-open #bar { display: none; }
 .top-card img { width: 112px; height: 112px; border-radius: 10px; object-fit: cover; box-shadow: 0 10px 24px rgb(0 0 0 / .4); }
 .top-card.artist img { border-radius: 50%; }
 .top-card h2 { font-size: 26px; }
-.top-card .btn { align-self: start; }
+.top-card .top-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
 
 .moods { display: grid; grid-template-columns: repeat(auto-fill, minmax(180px, 1fr)); gap: 12px; }
 .mood {
@@ -429,8 +429,12 @@ input[type=range]:hover::-webkit-slider-runnable-track { background: linear-grad
 #np .np-controls { display: contents; }
 
 /* The line being sung, under the cover: two lines tall whatever it holds, so nothing under it moves. */
+/* A width of its own (--np-w: the full screen's width, less the queue beside it), not one worked out
+   from the line it holds: sized to fit its content, the box could come out as narrow as its
+   narrowest word, and the line then broke after every word. */
+#np { --np-w: 100vw; }
 #np .cover-lyric {
-  height: 2.7em; max-width: min(560px, 90vw); display: flex; align-items: center; justify-content: center;
+  height: 2.7em; width: min(560px, calc(var(--np-w) * .9)); max-width: 100%; flex: none; display: flex; align-items: center; justify-content: center;
   font-size: clamp(15px, 1.6vw, 19px); font-weight: 600; line-height: 1.35; text-align: center;
   color: var(--foreground); background: none; border: 0; padding: 0 8px; border-radius: var(--radius); cursor: pointer;
 }
@@ -438,6 +442,7 @@ input[type=range]:hover::-webkit-slider-runnable-track { background: linear-grad
 /* Only the line itself (>): the spans inside a held word (.hw, .lt) would otherwise become vertical
    boxes too, which stacked their letters one per line. */
 #np .cover-lyric > span {
+  max-width: 100%; min-width: 0;
   display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden;
   animation: np-meta-in .18s ease-out both; text-shadow: 0 2px 12px rgb(0 0 0 / .5);
 }
@@ -474,6 +479,8 @@ input[type=range]:hover::-webkit-slider-runnable-track { background: linear-grad
 #np .lt { display: inline-block; transition: text-shadow 1.2s ease-out; }
 /* A held word's letters stay together: a line breaks around the word, never inside it. */
 #np .hw { display: inline-block; white-space: nowrap; }
+/* The pieces of one word (syllables, one of them held): no break between them either. */
+#np .nb { white-space: nowrap; }
 #np .ly.on .w.held .lt.sung { color: var(--foreground); }
 #np .ly.on .w.held .lt.sung, #np .cover-lyric .lt.sung { animation: lyric-held .9s cubic-bezier(.3, .7, .4, 1) both; }
 #np .ly.on .w.held .lt.lit {
@@ -917,6 +924,6 @@ input[type=range]:hover::-webkit-slider-runnable-track { background: linear-grad
    (After the phone layout's rules, which make the queue full-width when upright.) */
 @media (orientation: landscape) {
   :root { --queue-w: min(380px, 50vw); }
-  body.np-open.queue-open #np { right: var(--queue-w); }
+  body.np-open.queue-open #np { right: var(--queue-w); --np-w: calc(100vw - var(--queue-w)); }
   body.np-open.queue-open #queue { border-left: 1px solid var(--border); box-shadow: none; }
 }

@@ -927,19 +927,61 @@ async function pageSearch(query) {
     if (top) {
       const isSong = top.kind === 'song';
       const topOpen = () => (isSong ? cmd.playSong(cardToSong(top)) : go(`#/${top.kind}/${encodeURIComponent(top.id)}`));
+      // What a song row or an album card offers, here too: buttons for the usual, and the same
+      // menu (the ⋯ button, a right click, a long press, the remote's held OK).
+      const topSong = isSong ? cardToSong(top) : null;
+      const radio = top.kind === 'playlist' && /^VLRD(?!CLAK)/.test(top.id);
+      const topMenu = () => (isSong ? songMenu(topSong) : top.kind === 'artist' || radio ? null : collectionMenu(top));
+      const hasMenu = !!topMenu();
+      const act = (title, name, action) => el('button.icon-btn', {
+        type: 'button', title, 'aria-label': title,
+        onclick: (e) => { e.stopPropagation(); action(e); },
+      }, icon(name, 'sm'));
+      const addTop = (next) => (isSong ? cmd.add([topSong], next) : cmd.collection(top.id, { add: next ? 'next' : 'end' }));
+      // Like, for a song when signed in: a toggle that shows the rating as it is now.
+      let likeTop = null;
+      if (isSong && account.status === 'signedIn') {
+        likeTop = el('button.icon-btn', { type: 'button' });
+        const paint = () => {
+          const liked = ratingOf(topSong) === 'LIKE';
+          likeTop.title = liked ? 'Liked: remove like' : 'Like';
+          likeTop.setAttribute('aria-label', likeTop.title);
+          likeTop.setAttribute('aria-pressed', String(liked));
+          likeTop.replaceChildren(icon(liked ? 'thumbUp' : 'thumbUpOff', 'sm'));
+        };
+        likeTop.addEventListener('click', async (e) => {
+          e.stopPropagation();
+          const liked = ratingOf(topSong) === 'LIKE';
+          const done = rateSong(topSong, liked ? 'INDIFFERENT' : 'LIKE');
+          paint(); // at once; again after, in case it was refused and undone
+          await done;
+          paint();
+        });
+        paint();
+      }
       grid.appendChild(el('div', el('div.shelf-head', el('h2', 'Top result')),
-        el('div.top-card', { class: top.kind, onclick: topOpen },
+        el('div.top-card', {
+          class: top.kind,
+          onclick: topOpen,
+          oncontextmenu: hasMenu ? (e) => { e.preventDefault(); openMenu({ x: e.clientX, y: e.clientY }, topMenu(), top.title); } : null,
+        },
           img(top.thumbnail, 112),
           el('div', el('h2.ellipsis', top.title), el('div.muted.ellipsis', top.subtitle || top.kind)),
-          el('button.btn.primary', {
-            type: 'button',
-            onclick: (e) => {
-              e.stopPropagation();
-              if (isSong) cmd.playSong(cardToSong(top));
-              else if (top.kind === 'artist') go(`#/artist/${top.id}`);
-              else cmd.collection(top.id);
-            },
-          }, icon('play', 'sm'), top.kind === 'artist' ? 'Open' : 'Play'))));
+          el('div.top-actions',
+            el('button.btn.primary', {
+              type: 'button',
+              onclick: (e) => {
+                e.stopPropagation();
+                if (isSong) cmd.playSong(topSong);
+                else if (top.kind === 'artist') go(`#/artist/${top.id}`);
+                else cmd.collection(top.id);
+              },
+            }, icon('play', 'sm'), top.kind === 'artist' ? 'Open' : 'Play'),
+            hasMenu && act('Play next', 'playNext', () => addTop(true)),
+            hasMenu && act('Add to queue', 'addQueue', () => addTop(false)),
+            likeTop,
+            isSong && account.status === 'signedIn' && act('Add to playlist', 'playlistAdd', () => openPlaylistPicker(topSong)),
+            hasMenu && act('More', 'more', (e) => openMenu(e.currentTarget, topMenu(), top.title))))));
     }
     if (songRows.length) {
       grid.appendChild(el('div',
@@ -1941,13 +1983,30 @@ const lyricsView = (() => {
     const words = (ln.w || []).filter((w) => !w[3]);
     // Short enough for two lines: the line isn't clipped then, so the glow and crest aren't cut off.
     if (text.length > 80 || !words.length || !words.some(([s, e, t]) => heldLetters(s, e, t))) return el('span', text);
-    const kids = words.map(([s, e, t]) => {
-      const held = heldLetters(s, e, t);
-      if (!held) return t;
-      const nodes = heldWordNodes(held, t);
-      for (const n of nodes[0].children) coverHeld.push({ n, e });
-      return nodes;
-    });
+    // Some providers time syllables, not words ("beau", "ti", "ful "): the pieces of one word, up
+    // to the one that ends in a space. A held piece is a box of its own, and a line may break
+    // beside a box even in the middle of a word, so a word with one in it is kept together (.nb).
+    const kids = [];
+    let word = [], wordHeld = false;
+    const endWord = (space) => {
+      if (word.length) kids.push(wordHeld && word.length > 1 ? el('span.nb', word) : word);
+      if (space) kids.push(space);
+      word = [];
+      wordHeld = false;
+    };
+    for (const [s, e, t] of words) {
+      const text = String(t);
+      const body = text.trimEnd();
+      const held = heldLetters(s, e, text);
+      if (held) {
+        const box = heldWordNodes(held, body)[0];
+        for (const n of box.children) coverHeld.push({ n, e });
+        word.push(box);
+        wordHeld = true;
+      } else if (body) word.push(body);
+      if (body.length < text.length) endWord(text.slice(body.length));
+    }
+    endWord('');
     return el('span.has-held', kids);
   }
 
