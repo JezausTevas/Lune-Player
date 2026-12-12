@@ -18,6 +18,9 @@ import android.content.res.Configuration
 import jezaus.tevas.luneplayer.server.Discovery
 import jezaus.tevas.luneplayer.playback.RemoteControl
 import android.graphics.Bitmap
+import android.media.AudioDeviceCallback
+import android.media.AudioDeviceInfo
+import android.media.AudioManager
 import android.os.Bundle
 import androidx.media3.session.CommandButton
 import androidx.media3.session.SessionCommand
@@ -269,6 +272,10 @@ class PlayerService : Service() {
         audioFx.onPlaybackParams = { speed: Float, pitch: Float -> player.playbackParameters = PlaybackParameters(speed, pitch) }
         audioFx.onLayoutChanged = { controller.reconfigureAudio() }
         audioFx.onChanged = { controller.publish() }
+        // Surround → Output: the device picked, when it's connected; else Android's choice.
+        player.setPreferredAudioDevice(audioFx.preferredDevice())
+        audioFx.onOutputDeviceChanged = { player.setPreferredAudioDevice(audioFx.preferredDevice()) }
+        getSystemService(AudioManager::class.java)?.registerAudioDeviceCallback(outputDevices, mainHandler)
         settings.onChanged = {
             mainHandler.post {
                 controller.skipSettingsChanged()
@@ -433,6 +440,21 @@ class PlayerService : Service() {
         nm.cancel(REMOTE_NOTIFICATION_ID)
     }
 
+    /**
+     * An output plugged in or out: the one picked in Surround may have come (route to it) or gone
+     * (Android's choice until it's back), and the page's list changes.
+     */
+    private val outputDevices = object : AudioDeviceCallback() {
+        override fun onAudioDevicesAdded(added: Array<out AudioDeviceInfo>) = outputsChanged()
+        override fun onAudioDevicesRemoved(removed: Array<out AudioDeviceInfo>) = outputsChanged()
+
+        private fun outputsChanged() {
+            if (exiting) return
+            player.setPreferredAudioDevice(audioFx.preferredDevice())
+            controller.publish()
+        }
+    }
+
     override fun onDestroy() {
         instance = null
         exiting = true // nothing may post a notification for a service that is gone
@@ -440,6 +462,7 @@ class PlayerService : Service() {
         remote?.stop()
         discovery.stop()
         server?.stop()
+        getSystemService(AudioManager::class.java)?.unregisterAudioDeviceCallback(outputDevices)
         controller.release()
         session.release()
         player.release()

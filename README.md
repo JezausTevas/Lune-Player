@@ -14,7 +14,7 @@ SimoHypers. See [Credits](#credits).
   TV). Several devices can control it at once, and other Lune players on the network are listed.
 - **Lyrics**: word-timed and line-synced, from several providers (see below).
 - **Sound**: tempo, pitch, reverb (six synthesised rooms), a 10-band equalizer, and stereo
-  upmixed to 5.1 / 7.1 with its own volume control.
+  upmixed to 5.1 / 7.1 with its own volume control; pick the output (HDMI, S/PDIF, USB, speaker...).
 - **TV and sound-system control over HDMI-CEC**: power on/off and volume, via the device's own
   ADB connection or `su` on rooted devices.
 - Full-screen now-playing view with visual effects, made for a TV screen and a remote.

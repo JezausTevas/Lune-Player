@@ -3738,13 +3738,29 @@ function surroundSection(u, output, save, section, saved = []) {
     return save({ upmix: { layout: lay, preset: p.id, gainDb: p.gainDb, channels: matrixFor(p, lay) } }, true);
   };
 
-  const rows = [
+  const rows = [];
+  // Where the music goes: the outputs connected to the TV, or Android's own choice.
+  const devices = output.devices || [];
+  const selected = output.selected || '';
+  if (devices.length > 1 || selected) {
+    const channels = (d) => {
+      const max = d.channelCounts?.length ? Math.max(...d.channelCounts) : 0;
+      return max ? ` Takes up to ${max} channels.` : '';
+    };
+    const choices = [
+      ['', 'Automatic', 'Wherever Android sends sound: usually the most recently connected output.'],
+      ...devices.map((d) => [d.id, d.name ? `${d.type} · ${d.name}` : d.type, `${d.type}${d.name ? ` (${d.name})` : ''}.${channels(d)}`]),
+    ];
+    if (output.missing) choices.push([selected, 'Not connected', 'The output picked before isn’t connected now: sound goes where Android sends it until it’s back.']);
+    rows.push(choiceRow('Output', choices, selected, (v) => save({ outputDevice: v }, true)));
+  }
+  rows.push(
     choiceRow('Speakers', [
       ['stereo', 'Stereo', 'As recorded: two channels.'],
       ['5.1', '5.1', 'Six channels: front left, right and centre, two surrounds and a subwoofer.'],
       ['7.1', '7.1', 'Eight channels: 5.1 plus a pair of rear speakers.'],
     ], layout, (v) => pick(v, u.preset)),
-  ];
+  );
 
   // What the TV's audio output says it takes. Fewer channels: Android mixes the rest back down.
   const counts = output.channelCounts || [];

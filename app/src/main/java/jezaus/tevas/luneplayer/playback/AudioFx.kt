@@ -185,11 +185,20 @@ class AudioFx(context: Context) {
     /** Saved upmix matrices: a name, a layout (5.1 / 7.1), the output level and the channels. */
     private var upmixPresets = JSONArray()
 
+    /**
+     * The output picked in Surround ([deviceKey]: type and address, which survive a reconnect and a
+     * restart, unlike the device's id); empty: Android's choice. One that isn't connected now
+     * leaves it to Android until it's back.
+     */
+    @Volatile var outputDevice: String = prefs.getString(KEY_OUTPUT, "") ?: ""; private set
+
     /** Tempo or pitch changed: give them to the player (any thread). */
     @Volatile var onPlaybackParams: ((speed: Float, pitch: Float) -> Unit)? = null
     /** The number of output channels changed: the audio output has to be set up again. */
     @Volatile var onLayoutChanged: (() -> Unit)? = null
     @Volatile var onChanged: (() -> Unit)? = null
+    /** The output picked changed: route the player to [preferredDevice]. */
+    @Volatile var onOutputDeviceChanged: (() -> Unit)? = null
 
     val pitch: Float get() = 2.0.pow(semitones / 12.0).toFloat()
 
@@ -228,7 +237,13 @@ class AudioFx(context: Context) {
         o.optJSONArray("eqPresets")?.let { eqPresets = cleanNamed(it, ::eqPreset) }
         o.optJSONArray("upmixPresets")?.let { upmixPresets = cleanNamed(it, ::upmixPreset) }
         if (o.optBoolean("reset")) { speed = 1.0; semitones = 0; reverb = ReverbConfig() }
+        val outputBefore = outputDevice
+        if (o.has("outputDevice")) {
+            outputDevice = o.optString("outputDevice").take(200)
+            prefs.edit().putString(KEY_OUTPUT, outputDevice).apply()
+        }
         if (save) {
+            if (outputBefore != outputDevice) onOutputDeviceChanged?.invoke()
             prefs.edit().putString(KEY, toJson().toString()).apply()
             if (before.first != speed || before.second != semitones) onPlaybackParams?.invoke(speed.toFloat(), pitch)
             if (before.third != upmix.channelCount) onLayoutChanged?.invoke()
@@ -285,23 +300,70 @@ class AudioFx(context: Context) {
         .put("eqPresets", JSONArray(eqPresets.toString()))
         .put("upmixPresets", JSONArray(upmixPresets.toString()))
 
-    /** For the page: what this device's audio output can take (channel counts, empty if unknown). */
+    /**
+     * For the page: the outputs connected (one per [deviceKey], each with the channel counts it
+     * takes, empty if unknown), the one picked ([outputDevice], `missing` if it isn't connected),
+     * and the one in use: the one picked, else, roughly, the most "external" one connected.
+     */
     fun outputInfo(): JSONObject {
-        val out = JSONObject()
-        val am = app.getSystemService(AudioManager::class.java) ?: return out
-        val device = am.getDevices(AudioManager.GET_DEVICES_OUTPUTS).maxByOrNull { rank(it.type) } ?: return out
-        out.put("device", deviceName(device.type))
-        out.put("channelCounts", JSONArray(device.channelCounts.distinct().sorted()))
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) out.put("name", device.productName?.toString() ?: "")
+        val out = JSONObject().put("selected", outputDevice)
+        val outputs = outputs()
+        out.put("devices", JSONArray(outputs.map { (key, devices) ->
+            val d = devices.first()
+            JSONObject()
+                .put("id", key)
+                .put("type", deviceName(d.type))
+                .put("name", productName(d))
+                .put("channelCounts", JSONArray(channelCounts(devices)))
+        }))
+        val picked = outputs[outputDevice]
+        if (outputDevice.isNotEmpty() && picked == null) out.put("missing", true)
+        val inUse = picked ?: outputs.values.maxByOrNull { rank(it.first().type) } ?: return out
+        val d = inUse.first()
+        out.put("device", deviceName(d.type))
+        out.put("channelCounts", JSONArray(channelCounts(inUse)))
+        out.put("name", productName(d))
         return out
     }
 
-    // The output in use is, roughly, the most "external" one connected.
+    /** The output to route to: the one picked, if it's connected; null leaves it to Android. */
+    fun preferredDevice(): AudioDeviceInfo? =
+        outputDevice.takeIf { it.isNotEmpty() }?.let { outputs()[it]?.first() }
+
+    /**
+     * The outputs music can play through, by [deviceKey]. A device can be listed more than once
+     * (an HDMI port per format, say): those are one output here.
+     */
+    private fun outputs(): Map<String, List<AudioDeviceInfo>> {
+        val am = app.getSystemService(AudioManager::class.java) ?: return emptyMap()
+        return am.getDevices(AudioManager.GET_DEVICES_OUTPUTS)
+            .filter { it.isSink && rank(it.type) > 0 }
+            .sortedByDescending { rank(it.type) }
+            .groupBy(::deviceKey)
+    }
+
+    private fun channelCounts(devices: List<AudioDeviceInfo>) =
+        devices.flatMap { it.channelCounts.toList() }.distinct().sorted()
+
+    private fun deviceKey(d: AudioDeviceInfo): String {
+        val address = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) d.address.orEmpty() else ""
+        return if (address.isEmpty()) "${d.type}" else "${d.type}:$address"
+    }
+
+    private fun productName(d: AudioDeviceInfo): String {
+        val name = d.productName?.toString()?.trim().orEmpty()
+        // Built-in outputs carry the box's model as their name: no help in telling them apart.
+        return if (name.isEmpty() || name == Build.MODEL) "" else name
+    }
+
+    // 0: not somewhere to play music (the earpiece, a phone line, a remote submix, ...).
     private fun rank(type: Int) = when (type) {
-        AudioDeviceInfo.TYPE_HDMI, AudioDeviceInfo.TYPE_HDMI_ARC, 29 /* HDMI_EARC */ -> 5
-        AudioDeviceInfo.TYPE_USB_DEVICE, AudioDeviceInfo.TYPE_USB_HEADSET -> 4
-        AudioDeviceInfo.TYPE_BLUETOOTH_A2DP -> 3
-        AudioDeviceInfo.TYPE_WIRED_HEADPHONES, AudioDeviceInfo.TYPE_WIRED_HEADSET -> 2
+        AudioDeviceInfo.TYPE_HDMI, AudioDeviceInfo.TYPE_HDMI_ARC, TYPE_HDMI_EARC -> 6
+        AudioDeviceInfo.TYPE_LINE_DIGITAL -> 5
+        AudioDeviceInfo.TYPE_USB_DEVICE, AudioDeviceInfo.TYPE_USB_HEADSET, AudioDeviceInfo.TYPE_USB_ACCESSORY -> 4
+        AudioDeviceInfo.TYPE_BLUETOOTH_A2DP, TYPE_BLE_HEADSET, TYPE_BLE_SPEAKER, TYPE_BLE_BROADCAST -> 3
+        AudioDeviceInfo.TYPE_WIRED_HEADPHONES, AudioDeviceInfo.TYPE_WIRED_HEADSET,
+        AudioDeviceInfo.TYPE_LINE_ANALOG, AudioDeviceInfo.TYPE_AUX_LINE, AudioDeviceInfo.TYPE_DOCK -> 2
         AudioDeviceInfo.TYPE_BUILTIN_SPEAKER -> 1
         else -> 0
     }
@@ -309,10 +371,15 @@ class AudioFx(context: Context) {
     private fun deviceName(type: Int) = when (type) {
         AudioDeviceInfo.TYPE_HDMI -> "HDMI"
         AudioDeviceInfo.TYPE_HDMI_ARC -> "HDMI ARC"
-        29 -> "HDMI eARC"
-        AudioDeviceInfo.TYPE_USB_DEVICE, AudioDeviceInfo.TYPE_USB_HEADSET -> "USB audio"
+        TYPE_HDMI_EARC -> "HDMI eARC"
+        AudioDeviceInfo.TYPE_LINE_DIGITAL -> "S/PDIF"
+        AudioDeviceInfo.TYPE_USB_DEVICE, AudioDeviceInfo.TYPE_USB_HEADSET, AudioDeviceInfo.TYPE_USB_ACCESSORY -> "USB audio"
         AudioDeviceInfo.TYPE_BLUETOOTH_A2DP -> "Bluetooth"
+        TYPE_BLE_HEADSET, TYPE_BLE_SPEAKER, TYPE_BLE_BROADCAST -> "Bluetooth LE"
         AudioDeviceInfo.TYPE_WIRED_HEADPHONES, AudioDeviceInfo.TYPE_WIRED_HEADSET -> "Headphones"
+        AudioDeviceInfo.TYPE_LINE_ANALOG -> "Line out"
+        AudioDeviceInfo.TYPE_AUX_LINE -> "AUX out"
+        AudioDeviceInfo.TYPE_DOCK -> "Dock"
         AudioDeviceInfo.TYPE_BUILTIN_SPEAKER -> "Speaker"
         else -> "Audio output"
     }
@@ -321,5 +388,12 @@ class AudioFx(context: Context) {
         private const val PREFS = "audio"
         private const val KEY = "fx"
         private const val KEY_UPMIX_VOLUME = "upmix_volume"
+        private const val KEY_OUTPUT = "output_device"
+
+        // Newer than minSdk's constants.
+        private const val TYPE_BLE_HEADSET = 26
+        private const val TYPE_BLE_SPEAKER = 27
+        private const val TYPE_HDMI_EARC = 29
+        private const val TYPE_BLE_BROADCAST = 30
     }
 }
